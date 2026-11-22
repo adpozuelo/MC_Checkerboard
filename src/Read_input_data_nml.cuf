@@ -297,7 +297,7 @@ Subroutine Read_Input_Data
    sigp_factor = 0.1_wp; Rcp_factor = 0.3_wp; Rc_factor = 2.0_wp; epsp_factor = -1.0_wp; patch_radial_factor = 0.5_wp
    rcl = 1.8_wp; minPts = 3; asym_threshold = 0.5_wp; ncluster = 0; cluster_types(:) = -1; avbmc = .false.
    avbmc_target_types = -1; avbmc_move_types = -1; avbmc_p_in = 0.5_wp; avbmc_rbind = -1.0_wp
-   n_avbmc = 10; ncluster_init = 500; cluster_threshold = 5; bound_min_neighbors = 1
+   n_avbmc = 10; ncluster_init = 500; cluster_threshold = 0; bound_min_neighbors = 1
    border_criterion = 'asymmetry'; energy_threshold = -2.0_wp; energy_border_ratio = 0.5_wp; use_energy_ratio = .false.
    lammps = .false.
    timestep = -1.0_wp; tstep_hmc = 0.0025_wp
@@ -357,7 +357,7 @@ Subroutine Read_Input_Data
       if (ncluster <= 0) ncluster = 50
       if (n_avbmc <= 0) n_avbmc = 10
       if (ncluster_init <= 0) ncluster_init = 500
-      if (cluster_threshold <= 0) cluster_threshold = 5
+      if (cluster_threshold <= 0) cluster_threshold = 2*minPts
       if (bound_min_neighbors <= 0) bound_min_neighbors = 1
    end if
 
