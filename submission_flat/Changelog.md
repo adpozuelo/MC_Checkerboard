@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.9.2] - 2026-11-26
+
+### Fixed
+- **Missing `mod_avbmc.cuf` in 2.9.1**: the 2.9.1 commits updated `Main.cuf`
+  (5-argument `attempt_avbmc_pair_moves` call) and `mod_clusters.cuf` but not
+  `mod_avbmc.cuf`, so the tagged tree did not compile. 2.9.2 adds the
+  cluster-aware AVBMC module those changes depend on: a fixed 50:50 mixture of
+  small-cluster and cluster-surface proposal kernels on the reciprocal contact
+  graph (geometric bias 4), plus optional graph-consistency checks enabled with
+  `MCCB_AVBMC_GRAPH_CHECK` (off by default). `cluster_threshold` now defaults to
+  `2*minPts`. This is the code used for the corrected AVBMC-20/40 growth benchmarks.
+
+- Version strings updated: README, start-up banner and NetCDF `programVersion`
+  (the latter still reported 2.8.0).
+
+## [2.9.1] - 2026-11-19
+
+### Fixed
+- **AVBMC cutoff graph reciprocity**: GPU cell-list searches now use a small
+  rounding envelope and canonicalize candidate pairs with AVBMC's strict
+  minimum-image distance rule. Accepted edges are stored in both directions,
+  preventing a boundary contact from leaving a stale one-way graph edge.
+- Verified with a 300,000-sweep replay through the formerly failing interval
+  and a zero-epsilon GPU regression with graph checks enabled from the first
+  sweep (jobs 104487 and 104694).
+
 ## [2.9.0] - 2026-11-05
 
 ### Fixed
