@@ -136,7 +136,7 @@ Program MCCB_gpu
 
    write(*,'(A)') c_blue // '========================================================================================' // c_reset
    write(*,'(A)') c_cyan // '                            HYBRID MCCB-gpu/LAMMPS SIMULATION ENGINE                            ' // c_reset
-   write(*,'(A)') c_cyan // '                                     Version 2.9.3                                      ' // c_reset
+   write(*,'(A)') c_cyan // '                                     Version 2.9.4                                      ' // c_reset
    write(*,'(A)') c_blue // '----------------------------------------------------------------------------------------' // c_reset
    write(*,'(A)') c_cyan // ' Authors: A. Diaz-Pozuelo, E. Lomba, and E.G. Noya (IQF-CSIC)                           ' // c_reset
    write(*,'(A)') c_cyan // ' Based on original CUDA-C MC code by E.G. Noya (https://github.com/evanoya/MC_GPU)       ' // c_reset
@@ -167,6 +167,18 @@ Program MCCB_gpu
    ! --------------------------------------------------------------------------
    write(*,'(A)') c_yellow // ' >>> Initializing System and Reading Data...' // c_reset
    Call Read_input_data
+   ! Seed the host RNG (AVBMC, volume moves, swaps, cell shuffling) from the
+   ! input seed; before 2.9.4 the host stream was identical in every run.
+   Block
+      Integer :: nseed, is
+      Integer, Allocatable :: put(:)
+      Call Random_seed(size=nseed)
+      Allocate(put(nseed))
+      Do is = 1, nseed
+         put(is) = Int(Mod(seed*7919_8+104729_8*is, 2147483629_8))
+      End Do
+      Call Random_seed(put=put)
+   End Block
    if (argc < 3 .and. lammps_gpuid >= 0) then
       lammps_devNum = lammps_gpuid
    end if

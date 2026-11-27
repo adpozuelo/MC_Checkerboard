@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.9.4] - 2026-11-27
+
+### Fixed
+
+- The host-side Fortran random number generator (AVBMC, volume moves, identity
+  swaps and the shuffling of cell lists) was never seeded from the input `seed`,
+  so its stream was identical in every run. GPU move kernels (curand) were already
+  seeded correctly. Runs with different seeds therefore differed only through the
+  GPU stream, and replicas of host-dominated sampling (for example AVBMC-only or
+  volume-move sequences) were partially correlated. The host generator is now
+  seeded deterministically from `seed` right after the input is read. Sampling
+  distributions are unchanged; trajectories from earlier versions are not
+  reproducible bit for bit.
+
 ## [2.9.3] - 2026-11-27
 
 ### Fixed
