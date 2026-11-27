@@ -1,6 +1,6 @@
 # GPU-Accelerated Monte Carlo for Patchy Particles/Simple fluid mixtures
 
-**Current release: 2.9.2**
+**Current release: 2.9.3**
 
 A high-performance GPU-accelerated Monte Carlo simulation code for patchy particle systems  with anisotropic interactionsi and simple fluid mixtures in NVT and NpT ensembles.
 
@@ -447,8 +447,8 @@ Where:
      $$V_{\text{ang}}(\theta_1, \theta_2) = \exp\left( -\frac{\theta_1^2 + \theta_2^2}{\sigma_{ij}^{\text{ang}}} \right)$$
      Where $\theta_1$ (or $\theta_2$) is the angle between patch unit vector $\vec{p}_{i,\alpha}$ (or $\vec{p}_{j,\beta}$) and the intercolloid unit vector $\hat{r}_{ij}$ (or $-\hat{r}_{ij}$), and $\sigma_{ij}^{\text{ang}} = 2 \sigma_{\alpha}^{\text{ang}} \sigma_{\beta}^{\text{ang}}$ is the combined width.
    * **Torsional Alignment** (if `bool_tor == 1`):
-     $$V_{\text{tor}}(\phi) = \max_k \left\{ \exp\left( -\frac{(\phi - \phi_{\alpha, k}^{\text{ref}})^2}{\sigma_{\text{tor}}} \right) \right\}$$
-     Where $\phi$ is the dihedral angle between the reference orientation vectors of patch $\alpha$ and patch $\beta$ projected onto the perpendicular plane, and $\phi_{\alpha, k}^{\text{ref}}$ are allowed torsional alignment angles.
+     $$V_{\text{tor}}(\phi) = \max_k \left\{ \exp\left( -\frac{\operatorname{wrap}_{[-\pi,\pi]}(\phi - \phi_{\alpha, k}^{\text{ref}})^2}{\sigma_{\text{tor}}} \right) \right\}$$
+     Rotate each patch's input reference vector (`ref_tor_vec`) by its particle's orientation and project it onto the plane perpendicular to the bond. Positive $\phi$ is a right-hand rotation about the bond from $i$ to $j$, taking the projected reference of patch $\alpha$ toward that of patch $\beta$. When both patches have preferred angles, use the closest wrapped angle in the first patch's list. Interacting patches need matching preferred-angle sets for the modulation to be independent of which particle is evaluated first. Skip the patch pair if either reference has zero projection. When either angle list is empty, the patch pair uses angular alignment alone. As of 2.9.3, this definition is shared by moves, energy recomputations, per-particle energies, swaps, AVBMC and virials.
 
 #### Palaia parameter mapping
 

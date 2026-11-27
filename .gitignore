@@ -5,6 +5,7 @@
 *.so
 *.exe
 /bin/MCCB-gpu
+/bin_dev293/
 
 # Fortran module files
 *.smod

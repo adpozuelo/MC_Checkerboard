@@ -46,7 +46,7 @@ Subroutine calculate_patchy_energy_angular(itypei, itypej, r12, rsq, dxp, dyp, d
 
     call vpatch_angular(dxp, dyp, dzp, r12, &
          R1, R2, bool_tor, Npart_types, Nrb_sites_max, Ndim, Ntor_max, a, pi, dospi, sigma_tor_jon, &
-         Nrb_sites, PATCH, sigma_jon, Vpot_matrix, Ntor_angle, tor_angle, &
+         Nrb_sites, PATCH, ref_tor_vec, sigma_jon, Vpot_matrix, Ntor_angle, tor_angle, &
          itypei, itypej, Vangtor_max)
 
     If (Vangtor_max == -1.d00) then
@@ -812,7 +812,7 @@ Subroutine compute_virial_cpu(W_tot, P_vir)
 
                   Call vpatch_angular(DXP, DYP, DZP, R12, &
                        R1, R2, bool_tor, Npart_types, Nrb_sites_max, Ndim, Ntor_max, a, pi, dospi, sigma_tor_jon, &
-                       Nrb_sites, PATCH, sigma_jon, Vpot_matrix, Ntor_angle, tor_angle, &
+                       Nrb_sites, PATCH, ref_tor_vec, sigma_jon, Vpot_matrix, Ntor_angle, tor_angle, &
                        ti, tj, Vangtor_max)
 
                   If (Vangtor_max /= -1.0_wp) Then

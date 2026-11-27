@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.9.3] - 2026-11-27
+
+### Fixed
+
+- LJG total and per-particle energies, virials, and the energy calculations for
+  AVBMC and identity swaps now use the same per-patch torsional reference vectors
+  as ordinary translation and rotation moves. This corrects reported and
+  recomputed energies and the resulting checkpoint drift when reference vectors
+  differ from patch directions. Ordinary moves already sampled the reference-vector
+  definition. All evaluators now explicitly skip a torsional patch pair when
+  either reference has zero projection perpendicular to the bond. Inputs with
+  `Bool_tor=0` or reference vectors equal to the patch directions use the same
+  energy definition as before.
+
 ## [2.9.2] - 2026-11-26
 
 ### Fixed
