@@ -5,7 +5,7 @@
 *.so
 *.exe
 /bin/MCCB-gpu
-/bin_dev293/
+/bin_dev*/
 
 # Fortran module files
 *.smod
@@ -162,4 +162,3 @@ test_cases/sb_avbmc_*/rhoprof*.dat
 /test_cases/avbmc_detailed_balance/gpu_zero_epsilon/
 /test_cases/avbmc_detailed_balance/graph_fix_zero_epsilon_2026_11_19/
 /test_cases/avbmc_detailed_balance/hold_dependency_jobs.sh
-bin_dev294/

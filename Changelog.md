@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.10.0] - 2026-11-28
+
+### Added
+
+- Host virtual-move Monte Carlo for LJ, TABLE, LJG, SSP and SB with rigid
+  3D translations and rotations, corrected forward and reverse linking,
+  NVT and NpT support, and independent AVBMC scheduling.
+- Restartable VMMC controls, VMMC-only sampling with `Nmove=0`, cumulative
+  move diagnostics and a final pseudocluster-size histogram.
+- Host tests for rigid-rotation invariance and incremental energy, plus
+  GPU smoke and canonical sampling cases.
+- Validation (H200/Blackwell cluster): with `vmmc=.false.` the energies and
+  trajectories of HS, LJ and SSP are identical to 2.9.4. VMMC-only and MC+VMMC
+  reproduce plain MC (energy, pressure, cluster-size fractions within three
+  combined standard errors) for a strongly bound LJ4 and a tabulated shifted LJ
+  (16 independent seeds, all deviations below 1.5 sigma; pseudoclusters larger
+  than two on 0.5% of attempts), a three-particle SSP system and a
+  128-particle SSP system.
+
+### Known issue (pre-existing, not introduced by VMMC)
+
+- In the strongly bound four-particle LJ test (`LJ4`), MC+AVBMC without VMMC
+  deviates reproducibly from plain MC (size-1 fraction +5 sigma, size-2 fraction
+  -7 sigma, energy +4 sigma; 16 seeds). The combined MC+AVBMC+VMMC mode shows the
+  same deviation, while MC+VMMC does not. The AVBMC sampling of such tiny, strongly
+  bound systems has not been validated; `both` is therefore not part of the LJ4/TABLE4
+  acceptance criteria until this is understood.
+
 ## [2.9.4] - 2026-11-27
 
 ### Fixed

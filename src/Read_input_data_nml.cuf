@@ -51,6 +51,13 @@ Subroutine Write_Input_File(istep)
          end if
       end block
    end if
+   If (vmmc) Then
+      Write(21,*) "  vmmc = ", vmmc, ","
+      Write(21,*) "  n_vmmc = ", n_vmmc, ","
+      Write(21,*) "  vmmc_nmoves = ", vmmc_nmoves, ","
+      Write(21,'(A,ES18.10,A)') "  vmmc_dmax = ", vmmc_dmax, ","
+      Write(21,'(A,ES18.10,A)') "  vmmc_rotmax = ", vmmc_rotmax, ","
+   End If
    if (avbmc) then
       Write(21,*) "  avbmc = ", avbmc, ","
       Write(21,*) "  n_avbmc = ", n_avbmc, ","
@@ -239,6 +246,7 @@ End Subroutine Write_Input_File
 ! ==============================================================================
 Subroutine Read_Input_Data
  
+   Use, Intrinsic :: ieee_arithmetic, Only: ieee_is_finite
    Use set_precision
    Use rundata
    Use configuration, Only : ndim
@@ -269,7 +277,8 @@ Subroutine Read_Input_Data
                               rcl, minPts, asym_threshold, ncluster, cluster_types, lammps, Nmc_hmc, Nmd_hmc, tstep_hmc, avbmc, &
                               border_criterion, energy_threshold, energy_border_ratio, use_energy_ratio, avbmc_k_trials, avbmc_max_trials, &
                               n_avbmc, ncluster_init, cluster_threshold, bound_min_neighbors, &
-                              avbmc_target_types, avbmc_move_types, avbmc_p_in, avbmc_rbind
+                              avbmc_target_types, avbmc_move_types, avbmc_p_in, avbmc_rbind, &
+                              vmmc, n_vmmc, vmmc_nmoves, vmmc_dmax, vmmc_rotmax
     ! MC_Params include:
     !   Nvolf: Frequency (in MC sweeps) of NpT volume moves (default 1)
     !   swap_moves: .true. / .false. (Enable GPU checkerboard identity swaps, binary mixtures)
@@ -382,6 +391,16 @@ Subroutine Read_Input_Data
       pot_int = 0
    end if
 
+   If (vmmc) Then
+      If (pot_int == -1) Error Stop 'VMMC requires LJ, TABLE, LJG, SSP or SB'
+      If (Nmove < 0) Error Stop 'VMMC: Nmove must be nonnegative'
+      If (n_vmmc < 1 .Or. vmmc_nmoves < 0) Error Stop 'VMMC: n_vmmc must be positive and vmmc_nmoves nonnegative'
+      If (.Not. ieee_is_finite(vmmc_dmax) .Or. vmmc_dmax <= 0.0_wp) &
+         Error Stop 'VMMC: vmmc_dmax must be finite and positive'
+      If (.Not. ieee_is_finite(vmmc_rotmax) .Or. vmmc_rotmax <= 0.0_wp .Or. vmmc_rotmax > Acos(-1.0_wp)) &
+         Error Stop 'VMMC: vmmc_rotmax must be in (0,pi]'
+   End If
+
    ! Initial check: LAMMPS moves are only supported for TABLE and SSP models.
    ! Disable them with a clear warning for HS, LJ, and LJG potentials.
    if (lammps) then
@@ -395,6 +414,12 @@ Subroutine Read_Input_Data
          Nmc_hmc = 0
       end if
    end if
+
+   ! HMC refreshes its positions from the checkerboard before each step.
+   If (vmmc .And. lammps) Then
+      If (Trim(model) /= 'SSP' .And. Trim(model) /= 'TABLE' .And. Trim(model) /= 'table') &
+         Error Stop 'VMMC with HMC requires SSP or TABLE'
+   End If
 
    ! For TABLE potential with LAMMPS enabled, activate table_lammps and inherit table_file
    if (lammps .and. (trim(model) == 'TABLE' .or. trim(model) == 'table')) then

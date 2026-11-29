@@ -1,6 +1,6 @@
 # GPU-Accelerated Monte Carlo for Patchy Particles/Simple fluid mixtures
 
-**Current release: 2.9.4**
+**Current release: 2.10.0**
 
 A high-performance GPU-accelerated Monte Carlo simulation code for patchy particle systems  with anisotropic interactionsi and simple fluid mixtures in NVT and NpT ensembles.
 
@@ -286,6 +286,56 @@ DBSCAN lists without updating them for reverse moves. This affects results in
 `test_cases/ssp_avbmc_clusters_benchmark`, and any other run made with AVBMC
 before this fix. See `test_cases/avbmc_detailed_balance` for independent
 statistical checks.
+
+### Virtual-move Monte Carlo (VMMC)
+
+VMMC proposes rigid pseudocluster translations and rotations on the CPU for
+LJ, TABLE, LJG, SSP and SB in NVT and NpT. Use VMMC to move bonded groups
+together and AVBMC to improve sampling of attachment and detachment. Both
+can run on independent schedules in the same simulation. With
+`Nmove=0`, VMMC skips the single-particle sweep and its checkerboard shift.
+For VMMC-only sampling, also disable AVBMC, swaps, volume moves and HMC.
+VMMC can interleave with the existing SSP and TABLE HMC moves.
+
+Set these keys in `&Control_Params`. An enabled VMMC configuration is
+written to `input-restart.nml`.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `vmmc` | `.false.` | Enable host pseudocluster moves |
+| `n_vmmc` | 10 | Positive interval in MC steps between batches |
+| `vmmc_nmoves` | 0 | Attempts per batch. Zero uses the number of particles |
+| `vmmc_dmax` | 0.2 | Positive translation ball radius in simulation length units |
+| `vmmc_rotmax` | 0.3 | Maximum absolute rotation angle in radians, in (0, π] |
+
+Each attempt chooses a uniform seed particle and selects translation or
+rotation with equal probability. Translations are uniform in a 3D ball.
+Rotations use a uniform axis on the sphere and a uniform angle in the
+symmetric interval about zero. The seed is the pivot. The same lab-frame
+rotation acts on minimum-image displacements and left-multiplies particle
+quaternions. Rotation candidates must be within half the difference
+between the shortest box edge and the largest interaction or overlap range,
+with a round-off margin. This bound keeps interacting internal pairs on
+consistent periodic images. Move widths stay fixed throughout the run.
+
+The pseudocluster grows through forward pre-links and reverse-link tests.
+A frustrated link crossing the completed cluster boundary, a proposed
+overlap, or reaching the size cutoff rejects the attempt. With an
+independent uniform draw $\xi$, the cluster size must stay below
+$\lceil 1/\xi \rceil$ and below the total particle count. The acceptance
+rule uses the reduced log form of Eq. (15) in Appendix A of the corrected
+algorithm. Pair energies that are exactly zero inside the cutoff are
+treated as non-interacting, including flat zero regions in tables.
+[Whitelam and Geissler, J. Chem. Phys. 127, 154101 (2007)](https://arxiv.org/abs/cond-mat/0508100),
+[Whitelam et al., Soft Matter 5, 1251–1262 (2009)](https://arxiv.org/abs/0806.3903)
+
+Each batch rebuilds its host cell list from the current configuration.
+After an accepted batch, the code repopulates the checkerboard and
+recomputes its GPU energy. `Ecpu_check` enables the incremental host/GPU
+energy drift diagnostic. The log reports cumulative statistics every
+`Nsave` steps and prints the final attempted and accepted pseudocluster-size
+histogram. Cutoff rejections are counted at the size reached when growth
+stopped. [3D VMMC validation cases](test_cases/vmmc3d/README.md)
 
 ### Identity Swap Moves (Multicomponent Mixtures)
 - `swap_moves` - Enable GPU-accelerated identity swap moves (`.true.` / `.false.`, default: `.false.`). Supported for multicomponent mixtures ($N_{\text{part\_types}} \ge 2$) across all interaction potentials: Hard Spheres (`HS`), Lennard-Jones (`LJ`), Tabulated potentials (`TABLE`), Angular Patchy (`LJG`), and Site-Site Patchy (`SSP`). In multicomponent systems ($N_{\text{species}} > 2$), the two distinct species involved in each swap attempt are chosen uniformly at random.
