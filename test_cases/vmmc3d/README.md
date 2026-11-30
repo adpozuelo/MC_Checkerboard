@@ -79,6 +79,7 @@ shared by many processes slows every replica sharply.
 Results at 2.10.0: LJ4 and TABLE4 with plain, vmmc and only and 16 fresh seeds
 agree within 1.5 sigma in every metric. Eight-seed runs gave isolated 3-3.5 sigma
 deviations in LJ4 and TABLE4 that did not reproduce, so use 16 seeds when a
-strong-binding case is borderline. The `both` mode and `avbmc` alone fail for LJ4
-(see the Changelog, known issue).
+strong-binding case is borderline. With the 2.10.1 AVBMC index fix, `avbmc` and `both` also agree for LJ4 within
+2.2 sigma (16 seeds); before the fix they failed at 4-8 sigma. `avbmc_k1` and
+`avbmc_m1` are diagnostic modes (one Rosenbluth trial; one attempt per call).
 

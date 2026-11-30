@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.10.1] - 2026-11-30
+
+### Fixed
+
+- AVBMC: `avbmc_classify_graph`, `avbmc_validate_graph` and `avbmc_relocate_graph`
+  declared the position array as `coords(:)` (lower bound 1) while the code
+  stores `r(0:natoms*ndim-1)` and indexes it from 0, so the incrementally
+  updated graph of the proposed state was built from shifted coordinates. The
+  reverse proposal weights, and hence the acceptance, were wrong whenever the
+  geometry-bias weights were active (`avbmc_geometry_bias` = 4, always), and
+  detailed balance was violated. The dummy arguments are now `coords(0:)`.
+  The effect is largest for small, strongly bound systems. It was found in the
+  LJ4 test (see the 2.10.0 known issue, now resolved) and affects all earlier
+  versions with AVBMC enabled.
+- Validation: host probe (`test_cases/avbmc_db`) with 99,525 graph and 91,104
+  detailed-balance flux checks, failing 13,386 of 38,424 checks before the fix.
+  GPU LJ4 sampling (16 seeds, H200): MC+AVBMC and MC+AVBMC+VMMC agree with plain
+  MC within 2.2 sigma in every metric (before: 4-8 sigma).
+
+### Added
+
+- `test_cases/avbmc_db`: host detailed-balance probe for the AVBMC proposal.
+- `test_cases/vmmc3d/cases.py`: `avbmc_k1` and `avbmc_m1` diagnostic modes.
+
+---
+
 ## [2.10.0] - 2026-11-28
 
 ### Added
@@ -26,7 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   than two on 0.5% of attempts), a three-particle SSP system and a
   128-particle SSP system.
 
-### Known issue (pre-existing, not introduced by VMMC)
+### Known issue (resolved in 2.10.1)
 
 - In the strongly bound four-particle LJ test (`LJ4`), MC+AVBMC without VMMC
   deviates reproducibly from plain MC (size-1 fraction +5 sigma, size-2 fraction

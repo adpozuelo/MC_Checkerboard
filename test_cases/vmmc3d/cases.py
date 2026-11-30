@@ -18,7 +18,7 @@ import numpy as np
 PATCHES = np.array([[1, 1, 1], [1, -1, -1], [-1, 1, -1], [-1, -1, 1]]) / np.sqrt(3)
 REFERENCES = np.roll(PATCHES, 1, axis=0)
 PATCH_CUTOFF = 0.4 * 2**(1 / 6)
-MODES = ("plain", "only", "vmmc", "both", "avbmc")
+MODES = ("plain", "only", "vmmc", "both", "avbmc", "avbmc_k1", "avbmc_m1")
 SEEDS = tuple(int(x) for x in os.environ.get("MCCB_VMMC_SEEDS", "345,701,2039,8563,16477,27179,39799,63587").split(","))
 LABELS = ("LJ4", "TABLE4", "SSP3", "SSP128")
 FLOAT = r"[+-]?(?:\d+\.\d*|\.\d+|\d+)(?:[EeDd][+-]?\d+)?"
@@ -56,10 +56,10 @@ def write_case(directory, model, mode, seed, *, steps, eq=0, interval=10, small_
 
     trans = 0.12 if model in ("LJ", "TABLE") else 0.35
     temp = 0.35 if model in ("LJ", "TABLE") else 0.9
-    vmmc = ".false." if mode in ("plain", "avbmc") else ".true."
+    vmmc = ".false." if mode == "plain" or mode.startswith("avbmc") else ".true."
     vmmc_input = (f"vmmc={vmmc}, n_vmmc={cadence}, vmmc_nmoves={vmmc_nmoves}, "
                   "vmmc_dmax=0.85, vmmc_rotmax=1.1,") if explicit_vmmc else ""
-    avbmc = ".true." if mode in ("both", "avbmc") else ".false."
+    avbmc = ".true." if mode == "both" or mode.startswith("avbmc") else ".false."
     np_control = "npt=.true., Nvolf=5, iscale=0, pres=0.04, vmax=0.02,0.02,0.02," if npt else "npt=.false.,"
     potential = ("sigma_tor_jon=0.45, bool_tor=1," if model == "LJG" else
                  "Rc_factor=1.35, Rcp_factor=0.4, sigp_factor=0.15, epsp_factor=0.10," if model == "SSP" else
@@ -69,8 +69,8 @@ def write_case(directory, model, mode, seed, *, steps, eq=0, interval=10, small_
   istep_ini=0, istep_fin={steps}, Neq={eq}, Nmove={0 if mode == 'only' else 8},
   Nsave={interval}, Ndump={interval}, Nrestart={steps + eq + 1}, Npart_types=1,
   data_file='data.atoms', Ecpu_check=.true., imovie=.false., traj_format='plain',
-  avbmc={avbmc}, ncluster={interval if mode in ('both', 'avbmc') else 0}, rcl=1.35,
-  avbmc_rbind=1.5, avbmc_k_trials=5, avbmc_max_trials=5, lammps=.false.,
+  avbmc={avbmc}, ncluster={interval if mode == 'both' or mode.startswith('avbmc') else 0}, rcl=1.35,
+  avbmc_rbind=1.5, avbmc_k_trials={1 if mode == 'avbmc_k1' else 5}, avbmc_max_trials={1 if mode == 'avbmc_m1' else 5}, lammps=.false.,
   {vmmc_input}
 /
 &MC_Params
@@ -322,7 +322,7 @@ def gpu_sampling(root, binary, device, modes, labels):
             finally:
                 devices.put(gpu)
             histogram = None
-            if mode not in ("plain", "avbmc"):
+            if mode != "plain" and not mode.startswith("avbmc"):
                 n = 128 if weak else int(label[-1])
                 histogram = verify_batch(log, (eq + steps) // cadence * n)
             state = thermo(log, steps, eq, interval)
@@ -356,7 +356,7 @@ def gpu_sampling(root, binary, device, modes, labels):
         size_coverage = {}
         if strong:
             for mode in modes:
-                if mode in ("plain", "avbmc"):
+                if mode == "plain" or mode.startswith("avbmc"):
                     continue
                 total = sum(counts[0] for hist in histograms[mode] for counts in hist.values())
                 attempted = sum(counts[0] for hist in histograms[mode] for size, counts in hist.items() if size > 2)

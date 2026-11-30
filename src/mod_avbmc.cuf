@@ -298,7 +298,7 @@ CONTAINS
    Subroutine avbmc_classify_graph(graph, coords, box, mask, moved, newpos)
       Use configuration, Only: natoms, ndim
       Type(avbmc_graph), Intent(InOut) :: graph
-      Real(wp), Intent(In) :: coords(:), box(0:2), newpos(3)
+      Real(wp), Intent(In) :: coords(0:), box(0:2), newpos(3)
       Integer, Intent(In) :: mask(natoms), moved
       Integer :: i, j, k, head, tail, nb
       Integer :: queue(natoms)
@@ -369,7 +369,7 @@ CONTAINS
       Use configuration, Only: natoms, ndim
       Type(avbmc_graph), Intent(In) :: graph
       Integer, Intent(In) :: mask(natoms), mc_step, trial
-      Real(wp), Intent(In) :: coords(:), box(0:2), rcl
+      Real(wp), Intent(In) :: coords(0:), box(0:2), rcl
       Integer :: i, j, k, first, last, reverse_first, reverse_last
       Real(wp) :: dr(3), distance
       If (Size(graph%count) /= natoms .Or. Size(graph%offset) /= natoms) Then
@@ -440,7 +440,7 @@ CONTAINS
       Type(avbmc_graph), Intent(In) :: old
       Type(avbmc_graph), Intent(InOut) :: new
       Integer, Intent(In) :: moved, mask(natoms), mc_step, trial, target, kernel, direction
-      Real(wp), Intent(In) :: newpos(3), coords(:), box(0:2), rcl
+      Real(wp), Intent(In) :: newpos(3), coords(0:), box(0:2), rcl
       Logical :: oldedge(natoms), newedge(natoms)
       Integer :: i, k, j, cursor, forward_count, reverse_count
       Real(wp) :: dr(3), old_distance, new_distance
