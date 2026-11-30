@@ -19,8 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   geometry-bias weights were active (`avbmc_geometry_bias` = 4, always), and
   detailed balance was violated. The dummy arguments are now `coords(0:)`.
   The effect is largest for small, strongly bound systems. It was found in the
-  LJ4 test (see the 2.10.0 known issue, now resolved) and affects all earlier
-  versions with AVBMC enabled.
+  LJ4 test (see the 2.10.0 known issue, now resolved). The defective code was
+  introduced with the incremental graph update and geometry weights in `f273ced`
+  (2.9.1 follow-up), so versions 2.9.2, 2.9.3, 2.9.4 and 2.10.0 are affected when
+  AVBMC is enabled; 2.9.1 and earlier do not contain this code.
 - Validation: host probe (`test_cases/avbmc_db`) with 99,525 graph and 91,104
   detailed-balance flux checks, failing 13,386 of 38,424 checks before the fix.
   GPU LJ4 sampling (16 seeds, H200): MC+AVBMC and MC+AVBMC+VMMC agree with plain
