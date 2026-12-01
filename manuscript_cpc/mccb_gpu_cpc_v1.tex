@@ -66,15 +66,18 @@ interaction potentials, including hard spheres (HS), Lennard-Jones
 biomolecular condensates [Palaia and \v{S}ari\'{c}, J. Chem. Phys. {\bf 156}, 194902 (2022); S\'anchez-Burgos \emph{et al.}, Sci. Rep. {\bf 11}, 15241 (2021)]. To bypass kinetic
 jamming and glassy arrest in dense systems, or entropic 
 bottlenecks in dilute associating systems, \texttt{MCCB-gpu}
-integrates three advanced sampling algorithms: (1) an 
+integrates four advanced sampling algorithms: (1) an 
  Aggregation Volume Bias Monte Carlo (AVBMC)
  algorithm using a fixed mixture of small-cluster and surface-biased
  proposals, with forward and reverse selection probabilities evaluated
- from the current configurations; (2) GPU checkerboard particle identity swaps ($A
+ from the current configurations; (2) host virtual-move Monte Carlo (VMMC), which moves
+bonded pseudoclusters as rigid bodies and removes the kinetic traps of
+single-particle dynamics in strongly associating systems;
+(3) GPU checkerboard particle identity swaps ($A
 \leftrightarrow B$) for multicomponent mixtures,  targeting the study
 of glass formation (and many more applications, such as study of solid
 solutions, or even helping to discover formation of crystals in
-multicomponent systems); and (3) an in-memory  
+multicomponent systems); and (4) an in-memory  
 persistent-state Hybrid Monte Carlo (HMC) interface coupling
 \texttt{MCCB-gpu} with GPU-accelerated LAMMPS molecular dynamics. We
 present thermodynamic consistency tests across $NpT$ and
@@ -89,7 +92,7 @@ LAMMPS GPU-accelerated Molecular Dynamics.
 \end{abstract}
 
 \begin{keyword}
-Monte Carlo simulation \sep GPU acceleration \sep Checkerboard domain decomposition \sep Association Volume Bias Monte Carlo (AVBMC) \sep G-DBSCAN \sep Identity swap moves \sep Hybrid Monte Carlo \sep Patchy colloids
+Monte Carlo simulation \sep GPU acceleration \sep Checkerboard domain decomposition \sep Association Volume Bias Monte Carlo (AVBMC) \sep G-DBSCAN \sep Virtual-move Monte Carlo (VMMC) \sep Identity swap moves \sep Hybrid Monte Carlo \sep Patchy colloids
 \end{keyword}
 
 \end{frontmatter}
@@ -123,9 +126,10 @@ Monte Carlo simulation \sep GPU acceleration \sep Checkerboard domain decomposit
     guided by local geometric surface dipole asymmetry $\eta_i \ge
     \eta_{\text{thresh}}$ coupled with GPU G-DBSCAN cluster
     identification (from the companion \texttt{trj\_analysis}
-    library); (2) Intra-cell and long-range cross-cell particle
+    library); (2) host virtual-move Monte Carlo (VMMC) with
+    rigid pseudocluster translations and rotations; (3) Intra-cell and long-range cross-cell particle
     identity swaps ($A \leftrightarrow B$) for multicomponent mixtures
-    ($N_{\text{species}} \ge 2$); and (3) In-memory persistent-state
+    ($N_{\text{species}} \ge 2$); and (4) In-memory persistent-state
     Hybrid Monte Carlo (HMC) coupling with GPU-accelerated
     LAMMPS.
 
@@ -505,6 +509,7 @@ with:
  size and local geometric dipole asymmetry guide source and target
  selection, and their probabilities enter the Metropolis ratio.
 
+    \item Host virtual-move Monte Carlo (VMMC) \cite{whitelam2007avoiding,whitelam2009role}: collective, rigid translations and rotations of bonded pseudoclusters for rapid cluster diffusion and rearrangement, which can be interleaved with the GPU sweep and AVBMC.
     \item GPU-accelerated intra-cell and long-range cross-cell particle identity swaps ($A \leftrightarrow B$) for arbitrary multicomponent mixtures ($N_{\text{species}} \ge 2$).
     \item A high-efficiency, persistent in-memory Hybrid Monte Carlo (HMC) coupling layer with the LAMMPS molecular dynamics engine \cite{thompson2022lammps}, accelerating coordinate transfer by $287\times$ over disk I/O.
 \end{itemize}
@@ -553,7 +558,7 @@ patchy-particle systems.
 The remainder of this manuscript is organized as follows:
 Section~\ref{sec:algorithms} details the mathematical formulations and
 proofs of detailed balance for the checkerboard decomposition, AVBMC,
-surface geometry identification, identity swaps, and
+surface geometry identification, VMMC, identity swaps, and
 HMC. Section~\ref{sec:software} outlines the program architecture,
 input namelists, and file formats. Section~\ref{sec:verification}
 presents thermodynamic
@@ -572,7 +577,7 @@ paper.
 \texttt{istep\_ini} & Integer & 1 & Initial simulation sweep index (automatically updated in restarts). \\
 \texttt{istep\_fin} & Integer & 1000 & Final simulation sweep index. \\
 \texttt{Neq} & Integer & 0 & Number of equilibration sweeps (virial statistics excluded during equilibration). \\
-\texttt{Nmove} & Integer & 125 & Trial moves attempted per active cell during each checkerboard sub-sweep. \\
+\texttt{Nmove} & Integer & 125 & Trial moves attempted per active cell during each checkerboard sub-sweep; \texttt{Nmove}$=0$ skips the sweep (VMMC-only sampling). \\
 \texttt{Nsave} & Integer & 100 & Frequency (in sweeps) for writing thermodynamic averages to \texttt{run-data.dat}. \\
 \texttt{Ndump} & Integer & 1000 & Frequency (in sweeps) for appending frames to the trajectory file. \\
 \texttt{Nrestart} & Integer & 5000 & Frequency (in sweeps) for writing restart checkpoints (\texttt{data.restart}). \\
@@ -595,6 +600,11 @@ paper.
 \texttt{avbmc\_rbind}& Real & automatic & Binding-sphere radius; automatic value is $1.5$ times the interaction range. \\
 \texttt{avbmc\_target\_types}, \texttt{avbmc\_move\_types}& Integer array & all & Eligible species for the target and moving particle. \\
 \texttt{avbmc\_max\_trials}& Integer & 50 & Maximum number of pair attempts per AVBMC invocation. \\
+\texttt{vmmc} & Logical & \texttt{.false.} & Master flag to enable host virtual-move Monte Carlo (LJ, TABLE, LJG, SSP, SB; $NVT$ and $NpT$). \\
+\texttt{n\_vmmc} & Integer & 10 & Interval, in MC steps, between VMMC batches. \\
+\texttt{vmmc\_nmoves} & Integer & 0 & VMMC attempts per batch; zero uses the number of particles $N$. \\
+\texttt{vmmc\_dmax} & Real & 0.2 & Radius of the ball for VMMC translation vectors (simulation length units). \\
+\texttt{vmmc\_rotmax} & Real & 0.3 & Maximum absolute VMMC rotation angle (rad), in $(0,\pi]$. \\
 \texttt{lammps} & Logical & \texttt{.false.} & Master flag to enable in-memory Hybrid Monte Carlo moves via LAMMPS. \\
 \bottomrule
 \end{tabularx}
@@ -949,6 +959,112 @@ configuration-dependent selection factor violates detailed balance.
 AVBMC attempts are made at the \texttt{ncluster} interval after
 cluster analysis; \texttt{cluster\_threshold} selects which particles
 each kernel favors and does not switch the algorithm between stages.
+
+\subsection{Virtual-Move Monte Carlo (VMMC)}
+\label{sec:algo_vmmc}
+
+Single-particle moves are inefficient in strongly associating systems:
+a particle bound to a cluster is almost always rejected when displaced
+alone, so clusters diffuse and rotate far more slowly than they should,
+and the dynamics of the sampler is dominated by unphysical kinetic traps
+\cite{whitelam2007avoiding}. AVBMC (Sec.~\ref{sec:algo_avbmc}) changes
+which particles belong to a cluster, but it does not move an
+existing cluster as a whole. \texttt{MCCB-gpu} therefore includes the
+virtual-move Monte Carlo (VMMC) algorithm of Whitelam and Geissler
+\cite{whitelam2007avoiding} in the corrected form of Whitelam
+\emph{et al.}\ \cite{whitelam2009role}, which proposes rigid translations
+and rotations of groups of mutually interacting particles. VMMC is
+available for the \texttt{LJ}, \texttt{TABLE}, \texttt{LJG}, \texttt{SSP}
+and \texttt{SB} models, in the $NVT$ and $NpT$ ensembles, and it
+complements, rather than replaces, the checkerboard sweep and AVBMC.
+
+\paragraph{Pseudocluster construction}
+A VMMC attempt selects a seed particle $i_0$ with uniform probability and
+a rigid map $\mathcal{T}$ of the whole system, either a translation by a
+vector drawn uniformly from a ball of radius $d_{\max}$
+(\texttt{vmmc\_dmax}), or a rotation about the seed by an angle drawn
+uniformly from $[-\theta_{\max},\theta_{\max}]$ (\texttt{vmmc\_rotmax})
+around a uniformly distributed axis. Translation and rotation are chosen
+with equal probability. The rotation acts on minimum-image displacements
+and is applied to the quaternion of every moved particle, so that the
+orientation of anisotropic particles is rotated consistently with
+their positions. Rotation attempts are restricted to particles within
+half the difference between the shortest box edge and the largest
+interaction or overlap range of the pivot, which guarantees that no pair
+inside the moving group changes periodic image. The move widths are
+constants of the run.
+
+The group to be moved, the pseudocluster $C$, grows from the seed by
+\emph{virtual} moves. For every particle $i\in C$ and every particle
+$j\notin C$ that interacts with it, the pair energy change
+$\Delta u_{ij}=u_{ij}(\mathcal{T}x_i,x_j)-u_{ij}(x_i,x_j)$ obtained by
+moving only $i$ defines the forward link probability
+\begin{equation}
+ p_{ij}^{\rm f}=\max\left[0,\,1-e^{-\beta\Delta u_{ij}}\right].
+ \label{eq:vmmc_plink}
+\end{equation}
+With this probability $i$ attempts to recruit $j$. Following
+Ref.~\cite{whitelam2009role}, the recruitment is accepted with
+probability $\min(1,p_{ij}^{\rm r}/p_{ij}^{\rm f})$, where
+$p_{ij}^{\rm r}$ is the link probability of the reverse move, evaluated
+for the pair as it would be moved together and then pulled apart by
+$\mathcal{T}^{-1}$ starting from the final positions. A link attempt that
+is refused marks a \emph{frustrated} link. If a
+frustrated link ends on a particle that is later incorporated into $C$,
+the move is rejected, which is required to preserve detailed balance in
+the corrected algorithm. Growth also stops, and the attempt is rejected,
+when the size of the pseudocluster reaches $\lceil 1/\xi\rceil$ for an
+independent uniform draw $\xi\in(0,1]$, which gives a cluster of
+size $n$ a survival probability $1/n$ and is the same in the forward and
+reverse directions, or when it contains all particles. Any proposed
+overlap rejects the move. Pair interactions that are exactly zero are
+treated as non-interacting, including the flat regions of a tabulated
+potential.
+
+\paragraph{Acceptance}
+Once the pseudocluster is complete, all particles in $C$ are moved
+rigidly. Pairs inside $C$ do not change their energy, up to the round-off of
+the stored coordinates, which is tracked in the running energy
+accumulator to avoid drift. The acceptance probability is that of
+Eq.~(15) of Ref.~\cite{whitelam2009role},
+\begin{equation}
+ P_{\rm acc}=\min\left[1,\,
+ \prod_{(k,l)\in\partial C}\frac{q_{kl}^{\rm r}}{q_{kl}^{\rm f}}\right],
+ \label{eq:vmmc_acc}
+\end{equation}
+where the product runs over the pairs formed by a particle $k\in C$ and
+an outside particle $l\notin C$, and $q^{\rm f}_{kl}$ ($q^{\rm r}_{kl}$) is
+the probability that no link is formed between them in the forward
+(reverse) move. The Boltzmann factor is absorbed in these link
+probabilities, so Eq.~(\ref{eq:vmmc_acc}) contains no separate energy
+term. We evaluate it in logarithmic form. For a boundary pair that
+interacts both before and after the move the forward and reverse factors
+cancel exactly, and only pairs that enter or leave the interaction range
+contribute explicitly, which is the finite-range crossover of the
+algorithm. The running system energy is updated with the energy change
+of the moved particles, and, when \texttt{Ecpu\_check} is set, it is
+compared with the GPU energy recomputed after every batch.
+
+\paragraph{Implementation and scheduling}
+VMMC is executed on the CPU, because a pseudocluster is a sequential,
+irregular object that does not map onto the conflict-free parallel
+sublattice updates of the checkerboard. Every \texttt{n\_vmmc} MC steps
+the host converts the configuration (\texttt{Convert\_CB\_RU}), builds a
+cell list with cell size not smaller than the interaction range, and
+performs \texttt{vmmc\_nmoves} attempts (by default $N$ attempts). If at
+least one attempt is accepted, the checkerboard cells are repopulated and the
+GPU energy is recomputed. The cost is therefore a small per-batch
+overhead that is independent of the single-particle sweep, and VMMC can
+be freely combined with AVBMC, which uses its own schedule
+(\texttt{ncluster}), and, for the \texttt{SSP} and \texttt{TABLE} models,
+with persistent-state HMC. With \texttt{Nmove}$=0$ the single-particle
+sweep is skipped and the simulation uses VMMC only. The host random
+number generator is seeded from the input \texttt{seed}. The code reports
+cumulative acceptance, mean pseudocluster size, and the number of
+size-cutoff and frustrated-link rejections every \texttt{Nsave} steps,
+together with a final histogram of attempted and accepted pseudocluster
+sizes. The validation of the implementation is described in
+Sec.~\ref{sec:verif_vmmc}.
 
 \subsection{Multicomponent Particle Identity Swaps (\texorpdfstring{$A \leftrightarrow B$}{A <-> B})}
 \label{sec:algo_swaps}
@@ -1352,9 +1468,8 @@ running averages.
 \label{sec:verif_db}
 
 Independent numerical tests were executed for the identity-swap moves.
-The previous AVBMC invariant test exercised the superseded acceptance
-formula and cannot establish detailed balance for the corrected
-cluster-aware implementation:
+The detailed balance of AVBMC is verified separately in
+Sec.~\ref{sec:verif_avbmc}:
 \begin{enumerate}
     \item \textbf{Identity Swaps}: Tested across $11{,}717$ intra-cell
       and cross-cell candidate transitions in dense non-additive hard
@@ -1363,6 +1478,88 @@ cluster-aware implementation:
       satisfied $\delta_{\text{DB}} < \mathbf{10^{-15}}$ with a
       $100.0\%$ pass rate. 
 \end{enumerate}
+
+\subsection{Detailed-Balance Verification of AVBMC}
+\label{sec:verif_avbmc}
+
+The AVBMC acceptance rule (Sec.~\ref{sec:algo_avbmc}) depends on the
+forward and reverse selection weights, which are computed from the
+cutoff graph of the configuration before and after the move. A host-side
+probe was written that reuses the production graph, weight and
+acceptance routines and checks, for sampled moves, that the incremental
+graph update agrees with a graph rebuilt from scratch and that the
+selection flux balances, $\pi(X)T(X\to Y)=\pi(Y)T(Y\to X)$, to rounding
+error. The probe evaluated $99{,}525$ graph and $91{,}104$ flux checks.
+
+The probe exposed an indexing error in versions 2.9.2--2.10.0: the
+coordinate array of the graph routines was declared with assumed-shape
+lower bound $1$ whereas the particle coordinates are stored from index
+$0$, so the incremental graph update and the cluster classification read
+shifted coordinates. The resulting reverse selection weights were wrong
+whenever the geometry-dependent weights were active, which biased the
+sampled distribution; with uniform weights the error is hidden. The
+error was corrected in version 2.10.1 by declaring the arrays with lower
+bound $0$. For a strongly bound four-particle Lennard-Jones system, the
+cluster-size distribution under AVBMC deviated from plain Monte Carlo by
+$4$--$8$ combined standard errors before the correction and agrees
+within $2.2$ standard errors afterwards (16 independent replicas). The
+earlier crashes reported by the internal graph-consistency check are
+likely due to the same cause, although this was not proven.
+
+\subsection{Verification of VMMC}
+\label{sec:verif_vmmc}
+
+The VMMC implementation was verified at three levels. All checks use
+the production input and energy routines.
+
+\paragraph{Host tests.}
+The host batch checks recompute the full host
+energy after every batch of moves and compare it with the incrementally
+accumulated energy. They cover all five interaction models, a
+128-particle SSP system, a change of the box length between batches,
+restart input and invalid controls.
+
+\paragraph{GPU smoke tests.}
+With VMMC disabled, the step-zero energies, thermodynamic samples and
+trajectories of HS, LJ and SSP agree with those of version 2.9.4, so the
+default path is unchanged. With VMMC enabled, the batch counts, the drift
+between the host and GPU energies and the final host and GPU energies were
+checked for LJ, tabulated, LJG, SSP and SB potentials, including
+$NpT$ volume moves for the tabulated case.
+
+\paragraph{Sampling.}
+VMMC must sample the same equilibrium distribution as single-particle
+Monte Carlo. Four systems were simulated with plain Monte Carlo, VMMC only
+and Monte Carlo plus VMMC, using 16 independent seeds per mode: a
+strongly bound four-particle LJ system (LJ4), the same shifted potential
+on a table (TABLE4), a three-particle tetrahedral SSP system and a
+128-particle weakly bound SSP system. The energy per particle, the
+virial pressure and the fractions of particles in clusters of size 1, 2,
+3 and $\geq 4$ were compared with plain Monte Carlo, with a threshold of
+three combined standard errors of the replica means
+(Table~\ref{tab:vmmc_sampling}). In the strongly bound cases the VMMC
+histograms show that pseudoclusters larger than two particles are
+proposed in $0.5\%$ of the attempts and are accepted.
+
+\begin{table}[t]
+\centering
+\caption{Largest deviation from plain Monte Carlo, in combined standard
+errors, over the energy, pressure and cluster-size fractions (16 seeds).}
+\label{tab:vmmc_sampling}
+\begin{tabular}{lcc}
+\hline
+System & VMMC only & MC + VMMC \\
+\hline
+LJ4 & 2.5 & 2.6 \\
+TABLE4 & 2.8 & 3.6$^{a}$ \\
+SSP, 3 particles & 1.1 & 1.2 \\
+SSP, 128 particles & 1.8 & 1.7 \\
+\hline
+\end{tabular}
+
+\smallskip
+\footnotesize{$^{a}$Fraction of particles in clusters of size 1; a repetition with independent seeds is in progress.}
+\end{table}
 
 \section{Performance Benchmarks and Discussion}
 \label{sec:benchmarks}
@@ -1520,15 +1717,20 @@ moves for the SSP mixture at $T^*=0.154$ and total density
 $\rho^*=0.01350$. Three matched 1:1 runs used independently dispersed
 starting configurations and identical random seeds within each pair.
 At 100,000 sweeps, the mean number of particles in a qualifying
-patch-bonded A--B cluster was larger with AVBMC in every pair: 45.73
-versus 35.50 (original start), 54.01 versus 35.59 (seed 72696), and
-41.57 versus 32.33 (seed 72697). These correspond to increases of
-29\%, 52\%, and 29\%, respectively. Averaged over sweeps 90,000--100,000,
-the paired increases were 28\%, 40\%, and 34\%. The AVBMC runs took
-about 5--8\% longer wall time, so these runs show a measurable increase
-in bonded-cluster growth per unit simulation time, but they do not
-establish an equilibrium speedup: all three AVBMC trajectories were
-still evolving, and only three initial configurations were compared.
+patch-bonded A--B cluster was larger with AVBMC in every pair: 45.22
+versus 35.50 (original start), 47.02 versus 35.59 (seed 72696), and
+44.00 versus 32.33 (seed 72697). These correspond to increases of
+27\%, 32\%, and 36\%, respectively. Averaged over sweeps
+90,000--100,000, the paired increases were 31\%, 34\%, and 43\%.
+The AVBMC runs were performed with version 2.10.1, after correcting
+an indexing error in the incremental graph update
+(Sec.~\ref{sec:verif_avbmc}); the plain references are unchanged,
+since the defect affects only AVBMC. The AVBMC runs were executed on
+shared GPUs, so wall-clock times are not compared with the plain runs.
+These runs show a measurable increase in bonded-cluster growth per
+sweep, but they do not establish an equilibrium speedup: all three
+AVBMC trajectories were still evolving, and only three initial
+configurations were compared.
 
 For a 1:2 composition continued to 200,000 sweeps, the mean bonded
 cluster sizes over the final 10,000 sweeps were 40.30 for plain moves,
@@ -1579,8 +1781,9 @@ latency across more than 71 million attempted swap moves.
 We have introduced \texttt{MCCB-gpu}, an open-source, massively
 parallel GPU Monte Carlo simulation code for soft-matter and molecular
 modeling. By combining a 3D checkerboard domain decomposition with
-three targeted sampling algorithms—AVBMC guided by geometric dipole
-surface asymmetry, multicomponent particle identity swaps, and
+four targeted sampling algorithms—AVBMC guided by geometric dipole
+surface asymmetry, host virtual-move Monte Carlo for collective cluster
+motion, multicomponent particle identity swaps, and
 persistent in-memory Hybrid Monte Carlo/LAMMPS—\texttt{MCCB-gpu}
 bridges the gap between massive GPU parallel efficiency and advanced
 free-energy sampling.  
@@ -1748,6 +1951,13 @@ J.~A. Anderson, J.~Glaser, S.~C. Glotzer, Hoomd-blue: A python package for
 \bibitem{MC-GPU}
 E.~G. Noya, {GPU parallel Monte Carlo code for patchy particles}, Available at:
   \url{https://github.com/evanoya/MC_GPU} (2021).
+
+\bibitem{whitelam2009role}
+S.~Whitelam, E.~H. Feng, M.~F. Hagan, P.~L. Geissler, The role of collective
+  motion in examples of coarsening and self-assembly, Soft Matter 5~(6) (2009)
+  1251--1262.
+\newblock \href {https://doi.org/10.1039/b810031d}
+  {\path{doi:10.1039/b810031d}}.
 
 \bibitem{whitelam2007avoiding}
 S.~Whitelam, P.~L. Geissler, Avoiding unphysical kinetic traps in {Monte Carlo}
