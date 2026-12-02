@@ -1309,6 +1309,12 @@ utilizing CUDA Fortran and Fortran 2008 with standard ISO C bindings:
       geometric dipole surface asymmetry calculation. 
     \item \texttt{src/mod\_avbmc.cuf}: AVBMC trial generator,
       Rosenbluth sum computation, and acceptance evaluation. 
+    \item \texttt{src/mod\_vmmc.cuf}: host virtual-move Monte Carlo:
+      linked-cell neighbor search, pseudocluster growth with
+      forward and reverse link probabilities, rigid translation and
+      rotation maps, acceptance evaluation (Eq.~\eqref{eq:vmmc_acc}),
+      and the attempted/accepted size histograms reported at the end of
+      the run (\texttt{vmmc\_batch}, \texttt{vmmc\_report}).
     \item \texttt{src/lammps\_hmc\_wrapper.cuf}: C-API interface to
       \texttt{liblammps}, persistent memory management, coordinate
       scatter/gather, and rigid-body quaternion projection. 
@@ -1329,6 +1335,10 @@ Simulation parameters are provided via standard Fortran namelists in a
 single input file (e.g.,
 \texttt{datos.nml}). Tables~\ref{tab:nml_control}--\ref{tab:nml_lammps}
 document all input variables, allowable values, and physical meanings. 
+The VMMC variables (\texttt{vmmc}, \texttt{n\_vmmc},
+\texttt{vmmc\_nmoves}, \texttt{vmmc\_dmax}, \texttt{vmmc\_rotmax}) are
+listed in Table~\ref{tab:nml_control}; with \texttt{Nmove}$=0$ and
+\texttt{vmmc}$=$\texttt{.true.} the run samples with VMMC only.
 
 
 \subsection{Input and Output Files}
@@ -1558,7 +1568,7 @@ SSP, 128 particles & 1.8 & 1.7 \\
 \end{tabular}
 
 \smallskip
-\footnotesize{$^{a}$Fraction of particles in clusters of size 1; a repetition with independent seeds is in progress.}
+\footnotesize{$^{a}$Fraction of particles in clusters of size 1. An independent repetition of plain and MC + VMMC with 16 new seeds gave a largest deviation of 3.0 (fraction in clusters of size 2, $+2.0\%$ relative to plain); the other five quantities were within 1.2.}
 \end{table}
 
 \section{Performance Benchmarks and Discussion}
@@ -1732,9 +1742,10 @@ sweep, but they do not establish an equilibrium speedup: all three
 AVBMC trajectories were still evolving, and only three initial
 configurations were compared.
 
-For a 1:2 composition continued to 200,000 sweeps, the mean bonded
+For a 1:2 composition run to 200,000 sweeps, the mean bonded
 cluster sizes over the final 10,000 sweeps were 40.30 for plain moves,
-46.36 for AVBMC-20, and 51.17 for AVBMC-40. The AVBMC geometric graph
+48.47 for AVBMC-20, and 51.46 for AVBMC-40; the AVBMC runs were
+repeated with version 2.10.1. The AVBMC geometric graph
 used by the move includes A and B particles, whereas the reported
 patch-bonded cluster statistic averages minority A counts over
 components containing at least two A and two B particles. This single
@@ -1748,11 +1759,12 @@ rule and the reciprocal, cutoff-consistent AVBMC graph.
 \begin{figure}[t]
  \centering
  \includegraphics[width=\columnwidth]{figures/avbmc_completed_aggregation.pdf}
- \caption{Growth of mean patch-bonded A--B cluster size in the SSP
-   model. Left: three matched 1:1 starts, plain moves and AVBMC-40,
-   shown as paired trajectories. Right: one 1:2 continuation for plain,
-   AVBMC-20, and AVBMC-40. Bonded clusters contain at least two A and
-   two B particles. The AVBMC graph includes both species and all
+ \caption{Growth of cluster size in the SSP model. Top row (a, b):
+   three matched 1:1 starts, plain moves and AVBMC-40, shown as paired
+   trajectories. Bottom row (c, d): one 1:2 run for plain, AVBMC-20 and
+   AVBMC-40. Left column (a, c): mean patch-bonded A--B cluster size;
+   bonded clusters contain at least two A and two B particles. Right
+   column (b, d): size of the largest AVBMC component. The AVBMC graph includes both species and all
    center-distance contacts within $r_{\rm cl}=1.3$. Runs are
    nonequilibrium growth comparisons, not equilibrium efficiency
    measurements.}
