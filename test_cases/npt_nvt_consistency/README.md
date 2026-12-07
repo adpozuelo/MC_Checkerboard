@@ -1,6 +1,11 @@
 # Thermodynamic Consistency Test: NpT vs NVT Ensembles
 
-This benchmark suite verifies the thermodynamic consistency between the **isobaric-isothermal ($NpT$)** and **canonical ($NVT$)** ensembles implemented in **MCCB-gpu** (Version 2.8.0) across three distinct physical interaction models:
+**Historical data:** These runs used the isotropic volume acceptance rule before
+the box-length proposal Jacobian was corrected. Their numerical agreement with the EOS and NVT results is retained as
+evidence for these large systems. New runs would quantify the small
+finite-size change from the correction.
+
+This benchmark suite records the historical thermodynamic comparison between the **isobaric-isothermal ($NpT$)** and **canonical ($NVT$)** ensembles implemented in **MCCB-gpu** (Version 2.8.0) across three distinct physical interaction models:
 1. **Hard Spheres (`HS`)**: Athermal hard-core excluded volume fluid.
 2. **Lennard-Jones (`LJ`)**: Continuous truncated & shifted 12-6 pairwise potential fluid.
 3. **Site-Site Patchy (`SSP`)**: Tetrahedral 4-patch patchy colloidal model (Palaia model).
@@ -145,4 +150,3 @@ All simulations were executed simultaneously across SLURM cluster nodes `ladon28
 
 3. **Multi-Node SLURM Concurrency**:
    - Both `ladon28` and `ladon29` executed simultaneously without resource contention or CUDA driver conflicts.
-

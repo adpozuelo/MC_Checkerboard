@@ -155,9 +155,13 @@ Subroutine Volume_Move
 
    ! --------------------------------------------------------------------------
    ! Metropolis acceptance criterion for NpT ensemble
-   ! ΔA = ΔE + PΔV - NkT*ln(V_new/V_old)
+   ! The isotropic proposal is symmetric in L, not in V.  The NpT
+   ! measure dV contributes dV/dL = 3L**2, hence (N+2/3) ln(V'/V).
+   ! For independently varied box lengths, the symmetric proposal and
+   ! the chosen flat-length shape measure retain the N ln(V'/V) term.
    ! --------------------------------------------------------------------------
    Arg= -beta*((En_tot-En_old)+pres*(Vol_new-Vol_old)-dble(Natoms)*log(Vol_new/Vol_old)/beta)
+   If (iscale == 0) Arg = Arg + (2.0_wp/3.0_wp)*log(Vol_new/Vol_old)
    Prob = min (1.0, exp(Arg))
    Call Random_number(rnd)
    

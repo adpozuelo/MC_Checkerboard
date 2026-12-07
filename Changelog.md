@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- NpT volume moves (`Volume_move.cuf`): the isotropic move (`iscale = 0`) proposes
+  a box length uniformly in $L$, not a volume uniformly in $V$, so the acceptance
+  must include the Jacobian $dV/dL = 3L^2$, i.e. $(N+2/3)\ln(V'/V)$ instead of
+  $N\ln(V'/V)$. The rule was already documented in the README but was missing in
+  the code. The correction is $O(1/N)$; the large-system NpT/NVT benchmarks in
+  `test_cases/npt_nvt_consistency` predate it and are kept as historical data.
+  For independently varied box lengths (`iscale = 1, 2`) the flat-length shape
+  measure is kept and the acceptance is unchanged.
+
 ## [2.10.1] - 2026-11-30
 
 ### Fixed
