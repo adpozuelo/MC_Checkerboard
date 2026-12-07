@@ -57,22 +57,36 @@ Program MCCB_gpu
    Use netcdf_trajectory
    Use mod_clusters
    Use mod_avbmc
+   Use mod_longrange
    Use mod_vmmc, Only: vmmc_batch, vmmc_report
    Use lammps_hmc_wrapper, only: init_hmc_lammps, execute_hmc_step, close_hmc_lammps
    Use mod_hs_virial_accum, only: mod_hs_virial_accum_dealloc
 
    Implicit None
-   Integer :: i, j, ll, Iend, Ieq, vec_shift(6,0:ndim-1), vec(0:ndim-1), k_swap
+   Interface
+      Subroutine MCsweep(nsub, count_cells)
+         Integer, Optional, Intent(In) :: nsub
+         Logical, Optional, Intent(In) :: count_cells
+      End Subroutine MCsweep
+   End Interface
+
+   Integer, Parameter :: lr_swap_op = 3, lr_vmmc_op = 4, lr_avbmc_op = 5
+   Integer :: i, j, ll, Iend, Ieq, vec_shift(6,0:ndim-1)
    Integer :: ngpus,gpuid,Njumps, Nsteps_DeltaT, Natoms_aux, lammps_devNum
    Integer :: total_sites
    Character(len=256) :: hdr_title, hdr_sep, banner_txt
    Integer :: len_hdr, k, pad_len
 
-   Real(wp) :: rnd, disp(0:ndim-1), start, finish, omaxo, hmaxo, prob_vol, vmaxo(0:ndim-1)
+   Real(wp) :: start, finish, omaxo, hmaxo, prob_vol, vmaxo(0:ndim-1)
    Real(wp) :: rnd_vec(ndim), prob_trans, prob_rot, prob_swap, boxmin, W_RU_min
    Real(wp) :: total_gpu_time
    Real(wp) :: P_HS
-   Real(dkind) :: En_tot_old
+   Real(dkind) :: En_tot_old, en_report, ul_report, wl_report
+   Real(dkind) :: lr_u0, lr_en0, lr_rebuilt0
+   Real(wp), Allocatable :: lr_r0(:), lr_q0(:), lr_sphere0(:)
+   Integer, Allocatable :: lr_types0(:), lr_list0(:), lr_nat0(:)
+   Integer :: lr_first, lr_last, move_step, run_last
+   Logical :: lr_active, lr_reverse, hmc_step, lr_zero_accepted
    Logical :: overlap=.false.
 
    ! Array for NetCDF per-atom instantaneous energies
@@ -199,6 +213,9 @@ Program MCCB_gpu
 
    Call Get_Inverse_matrix
    Call Convert_Box_Units
+   If (long_range) Call lr_validate(Npart_types, [h(0), h(4), h(8)])
+   lr_active = long_range .And. yuk_A /= 0.0_dkind
+   If (lr_active .And. lammps .And. pot_int /= 2) Error Stop 'Yukawa HMC requires the SSP model'
    Call Initialize_variables
 
    Allocate(atom_energies_host(0:Natoms-1))
@@ -258,6 +275,8 @@ Program MCCB_gpu
    ! --------------------------------------------------------------------------
    Iend=istep_ini+istep_fin
    IEq=istep_ini+Neq
+   run_last = Ieq+istep_fin
+   lr_last = istep_ini
 
    vec_shift(1,:) = (/  1,  0,  0 /)
    vec_shift(2,:) = (/ -1,  0,  0 /)
@@ -289,6 +308,8 @@ Program MCCB_gpu
    ! Setup temperature annealing schedule
    Njumps=(istep_fin-istep_ini)/Nsave
    DeltaT=((Temp1-Temp0)/dble(Njumps-1))
+   If (lr_active .And. Temp0 == Temp1) DeltaT = 0.0_wp
+   If (lr_active .And. Temp0 /= Temp1 .And. Njumps <= 1) Error Stop 'Long-range annealing requires multiple temperature jumps'
    Temp = Temp0
    beta=1.d0/Temp
 
@@ -370,73 +391,62 @@ Program MCCB_gpu
                                '; using a fixed small-cluster/surface mixture.' // c_reset
    End If
 
-   Do I = 1+istep_ini, istep_ini+Neq+istep_fin
-
-      ! Perform MC sweep or Hybrid MC step
-      if (lammps .and. Nmc_hmc > 0 .and. mod(I, Nmc_hmc) == 0) then
-         call execute_hmc_step(I)
-         call cpu_time(last_cpu_time)
+   Do I = 1+istep_ini, run_last
+      hmc_step = is_hmc_step(i)
+      If (hmc_step) Then
+         If (lr_active .And. i <= lr_last) Error Stop 'Yukawa block crosses an HMC boundary'
+         Call execute_hmc_step(i)
+         Call cpu_time(last_cpu_time)
          istat = cudaEventRecord(startEvent, 0)
          last_gpu_time_ms = 0.0
-      else
-         ! ====================================================================
-         ! MONTE CARLO SWEEP (PARTICLE MOVES)
-         ! ====================================================================
-         ! MCsweep() performs 1 full Monte Carlo sweep over all 8 checkerboard
-         ! cell sets (Nset_Cell = 8 in 3D), covering 100% of particles in the box.
-         ! For every particle, subsweepgpu executes Nmove trial move attempts:
-         !   - Isotropic models (pot_int < 1): Nmove translation attempts / particle.
-         !   - Patchy models (pot_int >= 1): Nmove/2 translations + Nmove/2 rotations
-         !     = Nmove total trial moves per particle per sweep.
-         ! ====================================================================
-         If (.Not. vmmc .Or. Nmove /= 0) Then
-            Call MCsweep()
-            ! >>> ADD THIS FORCIBLE SYNC <<<
-            ! Ensure all GPU writes to Sphere_Cell are done before CPU touches it
-            istat = cudaDeviceSynchronize()
-            ! Randomly shift cell boundaries to avoid artifacts
-            Call Random_number(rnd)
-            disp(:) = rnd*disp_max(:)
-            Call Random_number(rnd)
-            vec(:)  = vec_shift ( int(rnd*size(vec_shift,1))+1, :)
-            Call Shift_Cells(vec,disp)
-         End If
-
-         ! Perform Identity Swap moves on GPU if enabled (multicomponent mixtures, all potentials)
-         If (swap_moves .and. Npart_types >= 2 .and. mod(I, Nswapf) == 0) Then
-            Do k_swap = 1, Nswap
-               Call MCswap_Checkerboard()
-            End Do
-            istat = cudaDeviceSynchronize()
-         End If
-
-         ! Volume move for NpT ensemble
-         If(NpT .and. mod(I, Nvolf) == 0) then
-            Call Volume_move
-            nvol=nvol+1
-         EndIf
-
-         ! Accumulate Virial pressure histogram for hard-sphere runs
-         If (pot_int == -1 .and. mod(I, max(1, Nsave/10)) == 0) Then
-            Call Convert_CB_RU
-            Call Accumulate_HS_Virial_Histogram()
-         EndIf
-      end if
-
-      If (vmmc) Then
-         If (Mod(i,n_vmmc) == 0) Then
-            Call Convert_CB_RU
-            Call vmmc_batch(vmmc_changed)
-            If (vmmc_changed) Then
-               Call repopulate_checkerboard_cells()
-               vmmc_energy = En_tot
-               Call CB_system_energy_gpu(1)
-               If (Ecpu_check .And. Abs(En_tot-vmmc_energy) > 1.0e-4_dkind*Max(1.0_dkind,Abs(En_tot),0.05_dkind*Natoms)) &
-                  Write(*,'(A,I0,A,ES12.4)') ' VMMC host/GPU energy drift at step ', i, ': ', En_tot-vmmc_energy
-            End If
-         End If
-         If (Mod(i,Nsave) == 0) Call vmmc_report(i)
       End If
+
+      If (lr_active) Then
+         If (.Not. hmc_step) Then
+            If (lr_subsweeps > 0) Then
+               Call lr_subsweep_iteration(i)
+            Else
+               If (i > lr_last) Call begin_lr_block(i, block_last_step(i))
+               move_step = i
+               If (lr_reverse) move_step = lr_last-(i-lr_first)
+               Call lr_short_iteration(move_step, .True.)
+               If (i == lr_last) Call finish_lr_block()
+            End If
+            If (pot_int == -1 .And. mod(i,max(1,Nsave/10)) == 0) Call sample_hs()
+         Else If (avbmc_due(i) .Or. vmmc_due(i)) Then
+            ! A scheduled host move on an HMC iteration gets its own corrector.
+            Call begin_lr_block(i, i)
+            Call lr_short_iteration(i, .False.)
+            Call finish_lr_block()
+         End If
+         If (cluster_due(i)) Then
+            Call Convert_CB_RU
+            Call run_cluster_analysis(i)
+         End If
+         If (avbmc_due(i)) Call print_avbmc_stats(i)
+      Else
+         If (.Not. hmc_step) Then
+            If (.Not. vmmc .Or. Nmove /= 0) Then
+               Call particle_sweep()
+               Call random_cell_shift()
+            End If
+            If (swap_due(i)) Call identity_swaps(.False.)
+            If (NpT .And. mod(i,Nvolf) == 0) Then
+               Call Volume_move
+               nvol = nvol+1
+            End If
+            If (pot_int == -1 .And. mod(i,max(1,Nsave/10)) == 0) Call sample_hs()
+         End If
+         If (vmmc_due(i)) Call virtual_moves(i)
+         If (vmmc .And. mod(i,Nsave) == 0) Call vmmc_report(i)
+         ! The zero-amplitude control follows the original move and RNG sequence.
+         If (long_range .And. .Not. hmc_step) Then
+            If (i > lr_last) lr_last = block_last_step(i)
+            If (i == lr_last) lr_zero_accepted = lr_accept(0.0_dkind,temp)
+         End If
+      End If
+
+      If (lr_active .And. vmmc .And. mod(i,Nsave) == 0) Call vmmc_report(i)
 
       ! Accumulate averages and adjust parameters
       If (mod(i,Nsave)==0) Then
@@ -468,7 +478,7 @@ Program MCCB_gpu
                prob_swap = 0.0d0
             end if
             ! Auto-throttle swap frequency to once every 100 steps if acceptance drops below 0.00005
-            if (nswap_att >= 1000) then
+            if (nswap_att >= 1000 .and. (.not. lr_active .or. i <= Ieq)) then
                if (prob_swap < 0.00005_wp .and. Nswapf < 100) then
                   Nswapf = 100
                   write(*,*)
@@ -489,7 +499,7 @@ Program MCCB_gpu
             end if
          endif
          ! Autoadjust maximum displacement up to 0.4
-         If (displ_update) then
+         If (displ_update .and. (.not. lr_active .or. i <= Ieq)) then
             hmaxo=hmax
             if (prob_trans > 0.001d0) then
                hmax=hmax*dabs(prob_trans/0.4d0)
@@ -558,11 +568,11 @@ Program MCCB_gpu
          total_gpu_time = total_gpu_time + (real(diff_gpu_time_ms, wp) / 1000.0_wp)
 
          ! The proposal graph is rebuilt from the current state at each AVBMC invocation.
-         If (ncluster > 0 .and. mod(i,ncluster) == 0) Then
+         If (.Not. lr_active .And. cluster_due(i)) Then
             Call Convert_CB_RU
             Call run_cluster_analysis(i)
          End If
-         If (avbmc .and. ncluster > 0 .and. mod(i,ncluster) == 0) Then
+         If (.Not. lr_active .And. avbmc_due(i)) Then
             Call get_cluster_mask(avbmc_cluster_mask)
             Call attempt_avbmc_pair_moves(neighbors, offset, adjacency, avbmc_cluster_mask, i)
             Call print_avbmc_stats(i)
@@ -572,11 +582,22 @@ Program MCCB_gpu
             Call Convert_CB_RU
             Call HS_Virial_Pressure(P_virial)
             P_HS = P_virial
-            Call Accumulate_averages(i, P_virial)
          Else
             Call CB_system_virial_GPU(W_virial, P_virial)
-            Call Accumulate_averages(i, P_virial)
          EndIf
+         en_report = En_tot
+         If (lr_active) Then
+            Call Convert_CB_RU
+            Call lr_energy_gpu(r, itype, box, temp, ul_report, wl_report)
+            en_report = En_tot+ul_report
+            P_virial = P_virial+Real(wl_report/(3.0_dkind*Product(Real(box,dkind))),wp)
+            P_HS = P_virial
+            Call Accumulate_averages(i, P_virial, en_report)
+            Write(*,'(A,I0,3(1X,ES24.15))') ' LR sample ', i, en_report/natoms, ul_report/natoms, P_virial
+         Else
+            Call Accumulate_averages(i, P_virial)
+         End If
+         If (long_range) Call lr_report(i)
 
          ! --- Format terminal output based on ensemble and active features ---
          If (NpT) Then
@@ -597,30 +618,30 @@ Program MCCB_gpu
              ElseIf (pot_int < 1) Then
                If (ncluster > 0 .and. avbmc) Then
                   write(*,'(i10, f18.8, f14.6, f14.6, f11.4, i12, f13.6, 2f11.4, i13, 2i9, f8.2, 2f10.4, 2f11.3)') &
-                     i, En_tot/real(natoms), P_virial, rho, prob_trans, ntrans/nsave, real(ntrans)/real(nsave*natoms), prob_vol, vmax(0), Ntot_Cell, last_nclusters, last_max_size, last_pct_clustered, last_avbmc_p_in, last_avbmc_p_out, diff_cpu_time, diff_gpu_time_ms / 1000.0
+                     i, en_report/real(natoms), P_virial, rho, prob_trans, ntrans/nsave, real(ntrans)/real(nsave*natoms), prob_vol, vmax(0), Ntot_Cell, last_nclusters, last_max_size, last_pct_clustered, last_avbmc_p_in, last_avbmc_p_out, diff_cpu_time, diff_gpu_time_ms / 1000.0
                ElseIf (ncluster > 0) Then
                   write(*,'(i10, f18.8, f14.6, f14.6, f11.4, i12, f13.6, 2f11.4, i13, 2i9, f8.2, 2f11.3)') &
-                     i, En_tot/real(natoms), P_virial, rho, prob_trans, ntrans/nsave, real(ntrans)/real(nsave*natoms), prob_vol, vmax(0), Ntot_Cell, last_nclusters, last_max_size, last_pct_clustered, diff_cpu_time, diff_gpu_time_ms / 1000.0
+                     i, en_report/real(natoms), P_virial, rho, prob_trans, ntrans/nsave, real(ntrans)/real(nsave*natoms), prob_vol, vmax(0), Ntot_Cell, last_nclusters, last_max_size, last_pct_clustered, diff_cpu_time, diff_gpu_time_ms / 1000.0
                ElseIf (swap_moves) Then
                   write(*,'(i10, f18.8, f14.6, f14.6, f11.4, i12, f13.6, 2f11.4, i13, f10.5, 2f11.3)') &
-                     i, En_tot/real(natoms), P_virial, rho, prob_trans, ntrans/nsave, real(ntrans)/real(nsave*natoms), prob_vol, vmax(0), Ntot_Cell, prob_swap, diff_cpu_time, diff_gpu_time_ms / 1000.0
+                     i, en_report/real(natoms), P_virial, rho, prob_trans, ntrans/nsave, real(ntrans)/real(nsave*natoms), prob_vol, vmax(0), Ntot_Cell, prob_swap, diff_cpu_time, diff_gpu_time_ms / 1000.0
                Else
                   write(*,'(i10, f18.8, f14.6, f14.6, f11.4, i12, f13.6, 2f11.4, i13, 2f11.3)') &
-                     i, En_tot/real(natoms), P_virial, rho, prob_trans, ntrans/nsave, real(ntrans)/real(nsave*natoms), prob_vol, vmax(0), Ntot_Cell, diff_cpu_time, diff_gpu_time_ms / 1000.0
+                     i, en_report/real(natoms), P_virial, rho, prob_trans, ntrans/nsave, real(ntrans)/real(nsave*natoms), prob_vol, vmax(0), Ntot_Cell, diff_cpu_time, diff_gpu_time_ms / 1000.0
                EndIf
             Else
                If (ncluster > 0 .and. avbmc) Then
                   write(*,'(i10, f18.8, f14.6, f14.6, 2f11.4, i12, f13.6, 2f11.4, i13, 2i9, f8.2, 2f10.4, 2f11.3)') &
-                     i, En_tot/real(natoms), P_virial, rho, prob_trans, prob_rot, ntrans/nsave, real(ntrans)/real(nsave*natoms), prob_vol, vmax(0), Ntot_Cell, last_nclusters, last_max_size, last_pct_clustered, last_avbmc_p_in, last_avbmc_p_out, diff_cpu_time, diff_gpu_time_ms / 1000.0
+                     i, en_report/real(natoms), P_virial, rho, prob_trans, prob_rot, ntrans/nsave, real(ntrans)/real(nsave*natoms), prob_vol, vmax(0), Ntot_Cell, last_nclusters, last_max_size, last_pct_clustered, last_avbmc_p_in, last_avbmc_p_out, diff_cpu_time, diff_gpu_time_ms / 1000.0
                ElseIf (ncluster > 0) Then
                   write(*,'(i10, f18.8, f14.6, f14.6, 2f11.4, i12, f13.6, 2f11.4, i13, 2i9, f8.2, 2f11.3)') &
-                     i, En_tot/real(natoms), P_virial, rho, prob_trans, prob_rot, ntrans/nsave, real(ntrans)/real(nsave*natoms), prob_vol, vmax(0), Ntot_Cell, last_nclusters, last_max_size, last_pct_clustered, diff_cpu_time, diff_gpu_time_ms / 1000.0
+                     i, en_report/real(natoms), P_virial, rho, prob_trans, prob_rot, ntrans/nsave, real(ntrans)/real(nsave*natoms), prob_vol, vmax(0), Ntot_Cell, last_nclusters, last_max_size, last_pct_clustered, diff_cpu_time, diff_gpu_time_ms / 1000.0
                ElseIf (swap_moves) Then
                   write(*,'(i10, f18.8, f14.6, f14.6, 2f11.4, i12, f13.6, 2f11.4, i13, f10.5, 2f11.3)') &
-                     i, En_tot/real(natoms), P_virial, rho, prob_trans, prob_rot, ntrans/nsave, real(ntrans)/real(nsave*natoms), prob_vol, vmax(0), Ntot_Cell, prob_swap, diff_cpu_time, diff_gpu_time_ms / 1000.0
+                     i, en_report/real(natoms), P_virial, rho, prob_trans, prob_rot, ntrans/nsave, real(ntrans)/real(nsave*natoms), prob_vol, vmax(0), Ntot_Cell, prob_swap, diff_cpu_time, diff_gpu_time_ms / 1000.0
                Else
                   write(*,'(i10, f18.8, f14.6, f14.6, 2f11.4, i12, f13.6, 2f11.4, i13, 2f11.3)') &
-                     i, En_tot/real(natoms), P_virial, rho, prob_trans, prob_rot, ntrans/nsave, real(ntrans)/real(nsave*natoms), prob_vol, vmax(0), Ntot_Cell, diff_cpu_time, diff_gpu_time_ms / 1000.0
+                     i, en_report/real(natoms), P_virial, rho, prob_trans, prob_rot, ntrans/nsave, real(ntrans)/real(nsave*natoms), prob_vol, vmax(0), Ntot_Cell, diff_cpu_time, diff_gpu_time_ms / 1000.0
                EndIf
             EndIf
          Else
@@ -641,30 +662,30 @@ Program MCCB_gpu
             ElseIf (pot_int < 1) Then
                If (ncluster > 0 .and. avbmc) Then
                   write(*,'(i10, f18.8, f14.6, f11.4, i12, f13.6, i13, 2i9, f8.2, 2f10.4, 2f11.3)') &
-                     i, En_tot/real(natoms), P_virial, prob_trans, ntrans/nsave, real(ntrans)/real(nsave*natoms), Ntot_Cell, last_nclusters, last_max_size, last_pct_clustered, last_avbmc_p_in, last_avbmc_p_out, diff_cpu_time, diff_gpu_time_ms / 1000.0
+                     i, en_report/real(natoms), P_virial, prob_trans, ntrans/nsave, real(ntrans)/real(nsave*natoms), Ntot_Cell, last_nclusters, last_max_size, last_pct_clustered, last_avbmc_p_in, last_avbmc_p_out, diff_cpu_time, diff_gpu_time_ms / 1000.0
                ElseIf (ncluster > 0) Then
                   write(*,'(i10, f18.8, f14.6, f11.4, i12, f13.6, i13, 2i9, f8.2, 2f11.3)') &
-                     i, En_tot/real(natoms), P_virial, prob_trans, ntrans/nsave, real(ntrans)/real(nsave*natoms), Ntot_Cell, last_nclusters, last_max_size, last_pct_clustered, diff_cpu_time, diff_gpu_time_ms / 1000.0
+                     i, en_report/real(natoms), P_virial, prob_trans, ntrans/nsave, real(ntrans)/real(nsave*natoms), Ntot_Cell, last_nclusters, last_max_size, last_pct_clustered, diff_cpu_time, diff_gpu_time_ms / 1000.0
                ElseIf (swap_moves) Then
                   write(*,'(i10, f18.8, f14.6, f11.4, i12, f13.6, i13, f10.5, 2f11.3)') &
-                     i, En_tot/real(natoms), P_virial, prob_trans, ntrans/nsave, real(ntrans)/real(nsave*natoms), Ntot_Cell, prob_swap, diff_cpu_time, diff_gpu_time_ms / 1000.0
+                     i, en_report/real(natoms), P_virial, prob_trans, ntrans/nsave, real(ntrans)/real(nsave*natoms), Ntot_Cell, prob_swap, diff_cpu_time, diff_gpu_time_ms / 1000.0
                Else
                   write(*,'(i10, f18.8, f14.6, f11.4, i12, f13.6, i13, 2f11.3)') &
-                     i, En_tot/real(natoms), P_virial, prob_trans, ntrans/nsave, real(ntrans)/real(nsave*natoms), Ntot_Cell, diff_cpu_time, diff_gpu_time_ms / 1000.0
+                     i, en_report/real(natoms), P_virial, prob_trans, ntrans/nsave, real(ntrans)/real(nsave*natoms), Ntot_Cell, diff_cpu_time, diff_gpu_time_ms / 1000.0
                EndIf
             Else
                If (ncluster > 0 .and. avbmc) Then
                   write(*,'(i10, f18.8, f14.6, 2f11.4, i12, f13.6, i13, 2i9, f8.2, 2f10.4, 2f11.3)') &
-                     i, En_tot/real(natoms), P_virial, prob_trans, prob_rot, ntrans/nsave, real(ntrans)/real(nsave*natoms), Ntot_Cell, last_nclusters, last_max_size, last_pct_clustered, last_avbmc_p_in, last_avbmc_p_out, diff_cpu_time, diff_gpu_time_ms / 1000.0
+                     i, en_report/real(natoms), P_virial, prob_trans, prob_rot, ntrans/nsave, real(ntrans)/real(nsave*natoms), Ntot_Cell, last_nclusters, last_max_size, last_pct_clustered, last_avbmc_p_in, last_avbmc_p_out, diff_cpu_time, diff_gpu_time_ms / 1000.0
                ElseIf (ncluster > 0) Then
                   write(*,'(i10, f18.8, f14.6, 2f11.4, i12, f13.6, i13, 2i9, f8.2, 2f11.3)') &
-                     i, En_tot/real(natoms), P_virial, prob_trans, prob_rot, ntrans/nsave, real(ntrans)/real(nsave*natoms), Ntot_Cell, last_nclusters, last_max_size, last_pct_clustered, diff_cpu_time, diff_gpu_time_ms / 1000.0
+                     i, en_report/real(natoms), P_virial, prob_trans, prob_rot, ntrans/nsave, real(ntrans)/real(nsave*natoms), Ntot_Cell, last_nclusters, last_max_size, last_pct_clustered, diff_cpu_time, diff_gpu_time_ms / 1000.0
                ElseIf (swap_moves) Then
                   write(*,'(i10, f18.8, f14.6, 2f11.4, i12, f13.6, i13, f10.5, 2f11.3)') &
-                     i, En_tot/real(natoms), P_virial, prob_trans, prob_rot, ntrans/nsave, real(ntrans)/real(nsave*natoms), Ntot_Cell, prob_swap, diff_cpu_time, diff_gpu_time_ms / 1000.0
+                     i, en_report/real(natoms), P_virial, prob_trans, prob_rot, ntrans/nsave, real(ntrans)/real(nsave*natoms), Ntot_Cell, prob_swap, diff_cpu_time, diff_gpu_time_ms / 1000.0
                Else
                   write(*,'(i10, f18.8, f14.6, 2f11.4, i12, f13.6, i13, 2f11.3)') &
-                     i, En_tot/real(natoms), P_virial, prob_trans, prob_rot, ntrans/nsave, real(ntrans)/real(nsave*natoms), Ntot_Cell, diff_cpu_time, diff_gpu_time_ms / 1000.0
+                     i, en_report/real(natoms), P_virial, prob_trans, prob_rot, ntrans/nsave, real(ntrans)/real(nsave*natoms), Ntot_Cell, diff_cpu_time, diff_gpu_time_ms / 1000.0
                EndIf
             EndIf
          EndIf
@@ -746,6 +767,8 @@ Program MCCB_gpu
 
    End Do
 
+   If (long_range) Call lr_report(run_last, final=.True.)
+
    ! Flush remaining production swap counts if loop ended between Nsave steps
    if (swap_moves .and. istep_fin > Ieq) then
       nswap_att_tot = nswap_att_tot + int(nswap_att, 8)
@@ -824,5 +847,215 @@ Program MCCB_gpu
    istat = cudaDeviceSynchronize()
    call limpio
    write(*,'(A)') c_green // ' >>> Simulation completely finished. GPU memory cleaned.' // c_reset
+
+
+Contains
+
+   Logical Function is_hmc_step(step)
+      Integer, Intent(In) :: step
+      is_hmc_step = .False.
+      If (lammps .And. Nmc_hmc > 0) is_hmc_step = Mod(step,Nmc_hmc) == 0
+   End Function is_hmc_step
+
+   Logical Function cluster_due(step)
+      Integer, Intent(In) :: step
+      cluster_due = .False.
+      If (ncluster > 0) cluster_due = Mod(step,ncluster) == 0
+   End Function cluster_due
+
+   Logical Function avbmc_due(step)
+      Integer, Intent(In) :: step
+      avbmc_due = avbmc .And. cluster_due(step)
+   End Function avbmc_due
+
+   Logical Function vmmc_due(step)
+      Integer, Intent(In) :: step
+      vmmc_due = .False.
+      If (vmmc) vmmc_due = Mod(step,n_vmmc) == 0
+   End Function vmmc_due
+
+   Logical Function swap_due(step)
+      Integer, Intent(In) :: step
+      swap_due = .False.
+      If (swap_moves .And. Npart_types >= 2) swap_due = Mod(step,Nswapf) == 0
+   End Function swap_due
+
+   Integer Function block_last_step(first) Result(last)
+      Integer, Intent(In) :: first
+      last = first
+      Do While (last < run_last .And. last-first < n_block-1)
+         If (is_hmc_step(last+1)) Exit
+         If (Mod(last,Nsave) == 0 .Or. Mod(last,Nrestart) == 0 .Or. last == Ieq) Exit
+         If (last > Ieq .And. Mod(last,Ndump) == 0) Exit
+         If (cluster_due(last)) Exit
+         If (pot_int == -1 .And. Mod(last,Max(1,Nsave/10)) == 0) Exit
+         last = last+1
+      End Do
+   End Function block_last_step
+
+   Subroutine particle_sweep()
+      Call MCsweep()
+      istat = cudaDeviceSynchronize()
+   End Subroutine particle_sweep
+
+   Subroutine random_cell_shift()
+      Real(wp) :: rnd, disp(0:ndim-1)
+      Integer :: vec(0:ndim-1)
+      Call Random_number(rnd)
+      disp = rnd*disp_max
+      Call Random_number(rnd)
+      vec = vec_shift(Int(rnd*Size(vec_shift,1))+1,:)
+      Call Shift_Cells(vec,disp)
+   End Subroutine random_cell_shift
+
+   Subroutine identity_swaps(reverse)
+      Logical, Intent(In) :: reverse
+      Integer :: pass
+      Do pass = 1, Nswap
+         Call MCswap_Checkerboard(reverse)
+      End Do
+      istat = cudaDeviceSynchronize()
+   End Subroutine identity_swaps
+
+   Subroutine virtual_moves(step)
+      Integer, Intent(In) :: step
+      Call Convert_CB_RU
+      Call vmmc_batch(vmmc_changed)
+      If (.Not. vmmc_changed) Return
+      Call repopulate_checkerboard_cells()
+      vmmc_energy = En_tot
+      Call CB_system_energy_gpu(1)
+      If (Ecpu_check .And. Abs(En_tot-vmmc_energy) > 1.0e-4_dkind*Max(1.0_dkind,Abs(En_tot),0.05_dkind*Natoms)) &
+         Write(*,'(A,I0,A,ES12.4)') ' VMMC host/GPU energy drift at step ', step, ': ', En_tot-vmmc_energy
+   End Subroutine virtual_moves
+
+   Subroutine sample_hs()
+      Call Convert_CB_RU
+      Call Accumulate_HS_Virial_Histogram()
+   End Subroutine sample_hs
+
+   Subroutine lr_subsweep_iteration(step)
+      Integer, Intent(In) :: step
+      Integer :: block
+
+      Do block = 1, Nset_Cell/lr_subsweeps
+         ! Independent, identically distributed offsets give the same law under
+         ! reversal, so there is no separate random draw for block direction.
+         Call save_lr_state()
+         Call MCsweep(nsub=lr_subsweeps, count_cells=(block == 1))
+         istat = cudaDeviceSynchronize()
+         Call finish_lr_block()
+      End Do
+      ! The state-independent translation leaves the pair energy invariant.
+      Call random_cell_shift()
+
+      If (swap_due(step)) Then
+         Call begin_lr_block(step, step)
+         Call lr_short_iteration(step, .False., only_move=lr_swap_op)
+         Call finish_lr_block()
+      End If
+      If (avbmc_due(step)) Then
+         Call begin_lr_block(step, step)
+         Call lr_short_iteration(step, .False., only_move=lr_avbmc_op)
+         Call finish_lr_block()
+      End If
+      If (vmmc_due(step)) Then
+         Call begin_lr_block(step, step)
+         Call lr_short_iteration(step, .False., only_move=lr_vmmc_op)
+         Call finish_lr_block()
+      End If
+   End Subroutine lr_subsweep_iteration
+
+   Subroutine begin_lr_block(first, last)
+      Integer, Intent(In) :: first, last
+      Real(wp) :: direction
+
+      lr_first = first
+      lr_last = last
+      Call save_lr_state()
+      Call Random_number(direction)
+      lr_reverse = direction < 0.5_wp
+   End Subroutine begin_lr_block
+
+   Subroutine save_lr_state()
+      Call Convert_CB_RU
+      lr_r0 = r
+      lr_q0 = q
+      lr_types0 = itype
+      lr_en0 = En_tot
+      ! Preserve cell ordering and the exact cell-relative coordinates.
+      lr_sphere0 = Sphere_Cell
+      lr_list0 = List_Cell
+      lr_nat0 = Nat_Cell
+      Call lr_energy_gpu(r, itype, box, temp, lr_u0)
+      If (lr_check) Then
+         Call CB_system_energy_gpu(1)
+         lr_rebuilt0 = En_tot
+         En_tot = lr_en0
+      End If
+   End Subroutine save_lr_state
+
+   Subroutine lr_short_iteration(step, with_sweep, only_move)
+      Integer, Intent(In) :: step
+      Logical, Intent(In) :: with_sweep
+      Integer, Optional, Intent(In) :: only_move
+      Logical :: sweep
+      Integer :: op, stride
+
+      sweep = with_sweep .And. (.Not. vmmc .Or. Nmove /= 0)
+      stride = Merge(-1,1,lr_reverse)
+      ! The adjoint reverses both the scheduled iterations and their operators.
+      Do op = 3-2*stride, 3+2*stride, stride
+         If (Present(only_move)) Then
+            If (op /= only_move) Cycle
+         End If
+         Select Case (op)
+         Case (1)
+            If (sweep) Call particle_sweep()
+         Case (2)
+            If (sweep) Call random_cell_shift()
+         Case (lr_swap_op)
+            If ((with_sweep .Or. Present(only_move)) .And. swap_due(step)) Call identity_swaps(lr_reverse)
+         Case (lr_vmmc_op)
+            If (vmmc_due(step)) Call virtual_moves(step)
+         Case (lr_avbmc_op)
+            If (.Not. avbmc_due(step)) Cycle
+            Call Convert_CB_RU
+            Call run_cluster_analysis(step, graph_only=.True.)
+            Call get_cluster_mask(avbmc_cluster_mask)
+            Call attempt_avbmc_pair_moves(neighbors, offset, adjacency, avbmc_cluster_mask, step)
+         End Select
+      End Do
+   End Subroutine lr_short_iteration
+
+   Subroutine finish_lr_block()
+      Real(dkind) :: ul
+
+      Call Convert_CB_RU
+      Call lr_energy_gpu(r, itype, box, temp, ul)
+      If (lr_accept(ul-lr_u0,temp)) Return
+
+      r = lr_r0
+      q = lr_q0
+      itype = lr_types0
+      ! Rebuilding from fractional R rounds the positions again and changes
+      ! the cell order. Restore the saved cell representation before refreshing
+      ! the device cells and recomputing the short-range energy.
+      Sphere_Cell = lr_sphere0
+      List_Cell = lr_list0
+      Nat_Cell = lr_nat0
+      Call CB_system_energy_gpu(1)
+      If (lr_check) Then
+         If (Transfer(En_tot,0_8) /= Transfer(lr_rebuilt0,0_8)) Error Stop 'Yukawa rollback: rebuilt energy differs'
+      End If
+      En_tot = lr_en0
+      If (lr_check) Then
+         Call Convert_CB_RU
+         If (Any(Transfer(r,[0]) /= Transfer(lr_r0,[0])) .Or. Any(Transfer(q,[0]) /= Transfer(lr_q0,[0])) .Or. &
+             Any(itype /= lr_types0) .Or. Transfer(En_tot,0_8) /= Transfer(lr_en0,0_8)) &
+             Error Stop 'Yukawa rollback: restored state differs'
+         Write(*,'(A,I0)') ' LR rollback bit-exact at step ', i
+      End If
+   End Subroutine finish_lr_block
 
 End Program MCCB_gpu

@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   blocks. SSP HMC adds the Yukawa as a LAMMPS overlay.
 - Report block acceptance and energy-change statistics, and include the Yukawa
   energy and virial in periodic thermodynamic averages.
+- Add `lr_subsweeps` for correcting blocks of 1, 2, 4, or 8 checkerboard
+  sub-sweeps. Shift cells between blocks and correct each scheduled swap,
+  AVBMC, and VMMC batch separately on non-HMC iterations.
 
 ## [2.10.2] - 2026-12-07
 

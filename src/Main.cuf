@@ -63,6 +63,14 @@ Program MCCB_gpu
    Use mod_hs_virial_accum, only: mod_hs_virial_accum_dealloc
 
    Implicit None
+   Interface
+      Subroutine MCsweep(nsub, count_cells)
+         Integer, Optional, Intent(In) :: nsub
+         Logical, Optional, Intent(In) :: count_cells
+      End Subroutine MCsweep
+   End Interface
+
+   Integer, Parameter :: lr_swap_op = 3, lr_vmmc_op = 4, lr_avbmc_op = 5
    Integer :: i, j, ll, Iend, Ieq, vec_shift(6,0:ndim-1)
    Integer :: ngpus,gpuid,Njumps, Nsteps_DeltaT, Natoms_aux, lammps_devNum
    Integer :: total_sites
@@ -395,11 +403,15 @@ Program MCCB_gpu
 
       If (lr_active) Then
          If (.Not. hmc_step) Then
-            If (i > lr_last) Call begin_lr_block(i, block_last_step(i))
-            move_step = i
-            If (lr_reverse) move_step = lr_last-(i-lr_first)
-            Call lr_short_iteration(move_step, .True.)
-            If (i == lr_last) Call finish_lr_block()
+            If (lr_subsweeps > 0) Then
+               Call lr_subsweep_iteration(i)
+            Else
+               If (i > lr_last) Call begin_lr_block(i, block_last_step(i))
+               move_step = i
+               If (lr_reverse) move_step = lr_last-(i-lr_first)
+               Call lr_short_iteration(move_step, .True.)
+               If (i == lr_last) Call finish_lr_block()
+            End If
             If (pot_int == -1 .And. mod(i,max(1,Nsave/10)) == 0) Call sample_hs()
          Else If (avbmc_due(i) .Or. vmmc_due(i)) Then
             ! A scheduled host move on an HMC iteration gets its own corrector.
@@ -922,12 +934,50 @@ Contains
       Call Accumulate_HS_Virial_Histogram()
    End Subroutine sample_hs
 
+   Subroutine lr_subsweep_iteration(step)
+      Integer, Intent(In) :: step
+      Integer :: block
+
+      Do block = 1, Nset_Cell/lr_subsweeps
+         ! Independent, identically distributed offsets give the same law under
+         ! reversal, so there is no separate random draw for block direction.
+         Call save_lr_state()
+         Call MCsweep(nsub=lr_subsweeps, count_cells=(block == 1))
+         istat = cudaDeviceSynchronize()
+         Call finish_lr_block()
+      End Do
+      ! The state-independent translation leaves the pair energy invariant.
+      Call random_cell_shift()
+
+      If (swap_due(step)) Then
+         Call begin_lr_block(step, step)
+         Call lr_short_iteration(step, .False., only_move=lr_swap_op)
+         Call finish_lr_block()
+      End If
+      If (avbmc_due(step)) Then
+         Call begin_lr_block(step, step)
+         Call lr_short_iteration(step, .False., only_move=lr_avbmc_op)
+         Call finish_lr_block()
+      End If
+      If (vmmc_due(step)) Then
+         Call begin_lr_block(step, step)
+         Call lr_short_iteration(step, .False., only_move=lr_vmmc_op)
+         Call finish_lr_block()
+      End If
+   End Subroutine lr_subsweep_iteration
+
    Subroutine begin_lr_block(first, last)
       Integer, Intent(In) :: first, last
       Real(wp) :: direction
 
       lr_first = first
       lr_last = last
+      Call save_lr_state()
+      Call Random_number(direction)
+      lr_reverse = direction < 0.5_wp
+   End Subroutine begin_lr_block
+
+   Subroutine save_lr_state()
       Call Convert_CB_RU
       lr_r0 = r
       lr_q0 = q
@@ -943,13 +993,12 @@ Contains
          lr_rebuilt0 = En_tot
          En_tot = lr_en0
       End If
-      Call Random_number(direction)
-      lr_reverse = direction < 0.5_wp
-   End Subroutine begin_lr_block
+   End Subroutine save_lr_state
 
-   Subroutine lr_short_iteration(step, with_sweep)
+   Subroutine lr_short_iteration(step, with_sweep, only_move)
       Integer, Intent(In) :: step
       Logical, Intent(In) :: with_sweep
+      Integer, Optional, Intent(In) :: only_move
       Logical :: sweep
       Integer :: op, stride
 
@@ -957,16 +1006,19 @@ Contains
       stride = Merge(-1,1,lr_reverse)
       ! The adjoint reverses both the scheduled iterations and their operators.
       Do op = 3-2*stride, 3+2*stride, stride
+         If (Present(only_move)) Then
+            If (op /= only_move) Cycle
+         End If
          Select Case (op)
          Case (1)
             If (sweep) Call particle_sweep()
          Case (2)
             If (sweep) Call random_cell_shift()
-         Case (3)
-            If (with_sweep .And. swap_due(step)) Call identity_swaps(lr_reverse)
-         Case (4)
+         Case (lr_swap_op)
+            If ((with_sweep .Or. Present(only_move)) .And. swap_due(step)) Call identity_swaps(lr_reverse)
+         Case (lr_vmmc_op)
             If (vmmc_due(step)) Call virtual_moves(step)
-         Case (5)
+         Case (lr_avbmc_op)
             If (.Not. avbmc_due(step)) Cycle
             Call Convert_CB_RU
             Call run_cluster_analysis(step, graph_only=.True.)

@@ -685,6 +685,27 @@ paper.
 \end{tabularx}
 \end{table*}
 
+\begin{table*}[tbp]
+\centering
+\small
+\caption{\textbf{Long-Range Corrector Namelist (\texttt{\&LongRange\_Params})}. Optional; NVT only. Energies are in units of $k_BT$.}
+\label{tab:nml_longrange}
+\begin{tabularx}{\textwidth}{l l c X}
+\toprule
+\textbf{Variable} & \textbf{Type} & \textbf{Default} & \textbf{Description / Physical Function} \\
+\midrule
+\texttt{long\_range} & Logical & \texttt{.false.} & Enable the block corrector of Section~\ref{sec:algo_longrange}. \\
+\texttt{lr\_mode} & Character & \texttt{'correct'} & \texttt{'correct'}: Metropolis test of each block. \texttt{'measure'}: accept every block and log $\beta\Delta U_{\text{long}}$. \\
+\texttt{n\_block} & Integer & 1 & Block length in MC iterations (sweeps). \\
+\texttt{lr\_subsweeps} & Integer & 0 & If 1, 2, 4 or 8, blocks are this number of checkerboard sub-sweeps (overrides \texttt{n\_block}). \\
+\texttt{yuk\_A} & Real & 0 & Yukawa amplitude $\hat{A}=\epsilon_Y/k_BT$. Zero reproduces the legacy trajectory exactly. \\
+\texttt{yuk\_kappa}, \texttt{yuk\_rc} & Real & 0, 6 & Inverse screening length and cutoff radius ($R_c\le L_{\min}/2$). \\
+\texttt{yuk\_types} & Integer list & all & Zero-based species whose centres interact. \\
+\texttt{lr\_check} & Logical & \texttt{.false.} & Verify bit-exact rollback of rejected blocks and, at HMC steps, the host Yukawa energy against LAMMPS. \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
 \begin{figure*}[tbp]
 \centering
 \includegraphics[width=\textwidth]{consistency_all.pdf}
@@ -1184,12 +1205,18 @@ analytically or via numerical interpolation tables:
       preventing acceptance degradation from slight interpolation offsets.
     \item \textbf{Short-Range / Long-Range Potential Splitting}:
       Tabulated potentials for the MC stage can be stored in separate
-      files from those of the LAMMPS stage. This allows delegating
-      smooth, long-range tails to the MD stage (which would otherwise
-      require large checkerboard cells $L_{c,\alpha} \ge r_{\text{cut}}$
-      and inhibit MC concurrency), while retaining the full efficiency of
-      the GPU checkerboard engine for the short-range, directional
-      associative bonding.
+      files from those of the LAMMPS stage. This makes it possible to
+      leave a smooth, long-range tail out of the checkerboard engine,
+      which would otherwise require large cells
+      $L_{c,\alpha} \ge r_{\text{cut}}$ and inhibit MC concurrency.
+      Note, however, that the HMC acceptance only judges its own MD
+      trajectory. If the MC sweeps use $U_{\text{short}}$ while the MD
+      stage uses $U_{\text{short}}+U_{\text{long}}$, the two kernels leave
+      different distributions invariant, and their composition samples
+      neither. The sampling is then biased toward $U_{\text{short}}$, by an
+      amount that decreases, but does not vanish, when the MD segment is
+      lengthened. The exact way of splitting the potential is the nested
+      scheme of Section~\ref{sec:algo_longrange}.
 \end{itemize} 
 
 \paragraph{Elimination of Disk and Task Forking Overheads}
@@ -1216,6 +1243,64 @@ buffers.
       dynamically refreshed to prevent coordinate unwrap drift across
       successive HMC trials. 
 \end{enumerate}
+
+\subsection{Exact Long-Range Corrector for Split Potentials (Nested Monte Carlo)}
+\label{sec:algo_longrange}
+
+Consider a Hamiltonian $U = U_{\text{short}} + U_{\text{long}}$, where
+$U_{\text{short}}$ has the short range that the checkerboard cells are
+designed for, and $U_{\text{long}}$ is a smooth, longer-ranged term. The
+checkerboard kernels, the AVBMC and the swap moves all leave
+$\exp(-\beta U_{\text{short}})$ invariant. Including $U_{\text{long}}$ in
+them would require cells covering its full range. \texttt{MCCB-gpu}
+instead uses the multiple-time-step (predictor--corrector) idea of
+Het\'enyi, Bernacki and
+Berne~\cite{hetenyi2002multiple,bernacki2004multiple,gelb2003multiple},
+applied to blocks of short-range moves.
+
+A block starts from configuration $X_0$. The $n$ moves of the block, all
+evaluated with $U_{\text{short}}$ only, take it to $X_1$. The whole block
+is then accepted with probability
+\begin{equation}
+  P_{\text{acc}}^{\text{block}} = \min\left(1,\,
+  \exp\left(-\beta\left[U_{\text{long}}(X_1)-U_{\text{long}}(X_0)\right]\right)\right),
+  \label{eq:lr_acc}
+\end{equation}
+and, if rejected, $X_0$ is restored exactly (particle coordinates, orientations,
+species, the cell representation and the short-range energy accumulator).
+Eq.~\eqref{eq:lr_acc} is exact if the block kernel $P$ satisfies
+$\pi_s(X)P(X\to Y)=\pi_s(Y)P^{*}(Y\to X)$ with
+$\pi_s\propto e^{-\beta U_{\text{short}}}$, where $P^{*}$ is the kernel
+obtained by applying the same operators in the opposite order. A fixed
+composition of operators (sweep, cell shift, swap, AVBMC) does not satisfy
+detailed balance even if every operator does. We therefore execute each
+block forward or in reverse order with probability $1/2$ (the reverse
+block also reverses the order of the scheduled iterations and of the two swap
+passes). A block made of checkerboard sub-sweeps only is
+symmetric under reversal, since each sub-sweep draws its offset independently,
+and needs no such draw. The random cell shift is independent of the
+configuration and is applied between blocks. The displacement and rotation
+amplitudes are fixed inside production blocks.
+
+The long-range energy $U_{\text{long}}$ is a shifted Yukawa pair potential
+between selected particle centres,
+\begin{equation}
+  U_{\text{long}}=\sum_{i<j}\epsilon_{Y}\left[\frac{e^{-\kappa r_{ij}}}{r_{ij}}-\frac{e^{-\kappa R_c}}{R_c}\right],
+  \quad r_{ij}<R_c ,
+\end{equation}
+with $\epsilon_Y=k_BT\hat{A}$, evaluated in double precision with a GPU
+reduction over pairs. The cost is $O(N_{\text{sel}}^2)$ per block, small
+compared with a sweep for the system sizes considered. The block size is
+set in iterations (\texttt{n\_block}) or in checkerboard sub-sweeps
+(\texttt{lr\_subsweeps}~$=1,2,4,8$). The acceptance of
+Eq.~\eqref{eq:lr_acc} decreases with the variance of $\beta\Delta U_{\text{long}}$
+over a block, which grows with its length and with $N$. An optional
+\texttt{measure} mode accepts every block and records
+$\beta\Delta U_{\text{long}}$, so that the block size can be chosen before
+production. Once the sweeps sample $e^{-\beta U}$, the HMC step of
+Section~\ref{sec:algo_hmc}, run with the full Hamiltonian (the Yukawa term is
+added to the LAMMPS pair style as a \texttt{hybrid/overlay} component), is a
+valid collective move.
 
 \subsection{Virial Pressure Formulation Across Interaction Models}
 \label{sec:algo_virial}
@@ -1315,6 +1400,9 @@ utilizing CUDA Fortran and Fortran 2008 with standard ISO C bindings:
       rotation maps, acceptance evaluation (Eq.~\eqref{eq:vmmc_acc}),
       and the attempted/accepted size histograms reported at the end of
       the run (\texttt{vmmc\_batch}, \texttt{vmmc\_report}).
+    \item \texttt{src/mod\_longrange.cuf}: shifted Yukawa energy and virial
+      (host reference and CUDA reduction), block acceptance test and
+      block statistics (Section~\ref{sec:algo_longrange}).
     \item \texttt{src/lammps\_hmc\_wrapper.cuf}: C-API interface to
       \texttt{liblammps}, persistent memory management, coordinate
       scatter/gather, and rigid-body quaternion projection. 
@@ -1333,12 +1421,14 @@ utilizing CUDA Fortran and Fortran 2008 with standard ISO C bindings:
 
 Simulation parameters are provided via standard Fortran namelists in a
 single input file (e.g.,
-\texttt{datos.nml}). Tables~\ref{tab:nml_control}--\ref{tab:nml_lammps}
+\texttt{datos.nml}). Tables~\ref{tab:nml_control}--\ref{tab:nml_longrange}
 document all input variables, allowable values, and physical meanings. 
 The VMMC variables (\texttt{vmmc}, \texttt{n\_vmmc},
 \texttt{vmmc\_nmoves}, \texttt{vmmc\_dmax}, \texttt{vmmc\_rotmax}) are
 listed in Table~\ref{tab:nml_control}; with \texttt{Nmove}$=0$ and
-\texttt{vmmc}$=$\texttt{.true.} the run samples with VMMC only.
+\texttt{vmmc}$=$\texttt{.true.} the run samples with VMMC only. The
+optional long-range corrector is controlled by the
+\texttt{\&LongRange\_Params} namelist (Table~\ref{tab:nml_longrange}).
 
 
 \subsection{Input and Output Files}
@@ -1571,6 +1661,102 @@ SSP, 128 particles & 1.8 & 1.7 \\
 \footnotesize{$^{a}$Fraction of particles in clusters of size 1. An independent repetition of plain and MC + VMMC with 16 new seeds gave a largest deviation of 3.0 (fraction in clusters of size 2, $+2.0\%$ relative to plain); the other five quantities were within 1.2.}
 \end{table}
 
+
+\subsection{Verification of the Long-Range Corrector}
+\label{sec:verif_longrange}
+
+The corrector was verified on the GPU in five steps.
+
+\paragraph{Regression and rollback.}
+With the corrector disabled, the energy trace, trajectory and restart file
+of a seeded tabulated WCA run are identical, byte for byte, to those of the
+previous release. With $\hat{A}=0$ every block is accepted, no random number
+is consumed by the test and the output is again identical. The host and GPU
+Yukawa sums agree to $1.1\times10^{-13}$ on a value of $696.3$. In runs with
+a strong Yukawa term, in which nearly every block is rejected, the
+restored $\mathbf{R}$, $\mathbf{Q}$, species and short-range energy were
+bit-identical to the saved ones in all 480 rejections checked.
+
+\paragraph{Equivalence with a long-range cell.}
+A 500-particle WCA fluid at $\rho^{*}=0.356$ and $T^{*}=1$ with a Yukawa
+term ($\hat{A}=0.15$, $\kappa\sigma=1$, $R_c=2.5\sigma$) was simulated in
+two ways. In the reference run the Yukawa term is part of the tabulated
+potential and the cells cover the full range. In the nested runs the
+short-range cells are used and the Yukawa term is treated by
+Eq.~\eqref{eq:lr_acc}. Each run has $10^4$ equilibration and $4\times10^4$
+production sweeps, with errors from 20 batches. Table~\ref{tab:lr_equiv}
+shows that the energy per particle, the Yukawa energy and the
+virial pressure agree within statistical error for blocks of one to five
+sweeps and of one to four sub-sweeps. The largest deviation is $1.7$
+standard errors.
+
+\begin{table}[t]
+\centering
+\caption{Option C against the reference with the Yukawa term in the
+  cell potential: maximum deviation over $E/N$, $U_{\text{long}}/N$ and $P$, in
+  standard errors, and block acceptance.}
+\label{tab:lr_equiv}
+\begin{tabular}{lcc}
+\hline
+Block & Acceptance & Max.\ deviation \\
+\hline
+1 sweep & 0.859 & 1.0 \\
+2 sweeps & 0.832 & 1.7 \\
+5 sweeps & 0.706 & 0.7 \\
+1 sub-sweep & 0.939 & 0.3 \\
+2 sub-sweeps & 0.916 & 0.5 \\
+4 sub-sweeps & 0.891 & 1.2 \\
+\hline
+\end{tabular}
+\end{table}
+
+\paragraph{Block size for a campaign-like system.}
+For $N=2400$ SSP particles (1200 interacting centres) at $T^{*}=0.15$, with
+$\hat{A}=2.1295$, $\kappa\sigma=0.0561$ and $R_c=6\sigma$, the
+\texttt{measure} mode gives the distribution of $\beta\Delta U_{\text{long}}$
+over blocks (Table~\ref{tab:lr_block}). Its standard deviation grows
+approximately as the square root of the block length, from $2.6$ for one
+sub-sweep to $7.2$ for a whole sweep. The distribution is far from
+Gaussian, so $\exp(-\sigma^{2}/2)$ is not a usable estimate of the
+acceptance, and the mean acceptance, which is about $0.5$ simply because
+half of the blocks lower the energy, is not informative either. We report
+the average of $e^{-\beta\Delta U}$ over the blocks that raise the
+energy: it is $0.28$ for one sub-sweep and $0.11$ for a sweep. In this
+system, therefore, blocks shorter than a sweep are needed to keep a
+reasonable fraction of the energy-raising blocks, and the choice involves a
+trade-off with the cost of the state save and Yukawa sum per block.
+These runs were started from the initial configuration and not from an
+equilibrated state.
+
+\begin{table}[t]
+\centering
+\caption{Block statistics in \texttt{measure} mode for $N=2400$ SSP
+  particles, $T^{*}=0.15$ (sub-sweeps per block; 8 sub-sweeps $=$ 1
+  sweep).}
+\label{tab:lr_block}
+\begin{tabular}{rccc}
+\hline
+Sub-sweeps & $\sigma(\beta\Delta U)$ & Uphill acceptance & Overall \\
+\hline
+1 & 2.58 & 0.276 & 0.638 \\
+2 & 3.64 & 0.208 & 0.605 \\
+4 & 5.14 & 0.149 & 0.572 \\
+8 & 7.19 & 0.108 & 0.555 \\
+\hline
+\end{tabular}
+\end{table}
+
+\paragraph{Coupling to LAMMPS.}
+For the analytic and tabulated SSP models, the host Yukawa energy and the
+difference between the full and short-range potential energies computed by
+LAMMPS on the same configuration agree to $4\times10^{-13}$, and the HMC step
+with the full Hamiltonian runs with finite energies.
+
+The checks above do not include AVBMC or swap moves inside the nested blocks.
+The existing HMC step starts from velocities of fixed kinetic energy, not
+from a Maxwell--Boltzmann draw. The nested sampling does not depend on it, but
+the HMC step is then not a strictly exact collective move for $U_{\text{long}}\neq0$.
+
 \section{Performance Benchmarks and Discussion}
 \label{sec:benchmarks}
 
@@ -1799,6 +1985,12 @@ motion, multicomponent particle identity swaps, and
 persistent in-memory Hybrid Monte Carlo/LAMMPS—\texttt{MCCB-gpu}
 bridges the gap between massive GPU parallel efficiency and advanced
 free-energy sampling.  
+
+For Hamiltonians split into a short-range part and a smooth long-range
+term, a block-wise Metropolis corrector on the long-range energy
+(Section~\ref{sec:algo_longrange}) keeps the cells short while sampling the
+full Hamiltonian exactly, in contrast with simply evaluating the long-range
+part in the MD stage of the HMC step.
 
 The tests confirm the thermodynamic consistency between
 $NpT$ and $NVT$ ensembles. Accuracy for hard spheres has been tested
@@ -2077,6 +2269,21 @@ B.~Mehlig, D.~W. Heermann, B.~M. Forrest, Hybrid {Monte Carlo} method for
   condensed-matter systems, Phys. Rev. B 45~(1) (1992) 679--685.
 \newblock \href {https://doi.org/10.1103/PhysRevB.45.679}
   {\path{doi:10.1103/PhysRevB.45.679}}.
+
+\bibitem{hetenyi2002multiple}
+B.~Het\'enyi, K.~Bernacki, B.~J. Berne, Multiple ``time step'' {Monte Carlo},
+  J. Chem. Phys. 117~(18) (2002) 8203--8207.
+\newblock \href {https://doi.org/10.1063/1.1512645}
+  {\path{doi:10.1063/1.1512645}}.
+
+\bibitem{bernacki2004multiple}
+K.~Bernacki, B.~Het\'enyi, B.~J. Berne, Multiple ``time step'' {Monte Carlo}
+  simulations: Application to charged systems with {Ewald} summation,
+  J. Chem. Phys. 121~(1) (2004) 44--50.
+
+\bibitem{gelb2003multiple}
+L.~D. Gelb, Monte {Carlo} simulations using sampling from an approximate
+  potential, J. Chem. Phys. 118~(17) (2003) 7747--7750.
 
 \bibitem{Thol2014}
 M.~Thol, G.~Rutkai, R.~Span, J.~Vrabec, R.~Lustig, Equation of state for the

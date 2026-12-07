@@ -7,6 +7,33 @@ Repository state at hand-off: `main` = `origin/main`, release **2.10.2**
 
 ---
 
+## STATUS UPDATE (2026-12-07, aquiles) — option C implemented and validated
+
+Option C is implemented (`src/mod_longrange.cuf`, `&LongRange_Params`, see README
+and `test_cases/longrange_option_c/README.md`), tested on the GPU and merged to
+`main` (unreleased, no version bump). `submission_flat/` and the CPC manuscript
+(`manuscript_cpc/`, new sec. "Exact Long-Range Corrector", verification
+subsection and `&LongRange_Params` table) are updated.
+
+* Validated: byte-identical with the option off and with `yuk_A=0`; bit-exact
+  rollback; host/GPU Yukawa 1e-13; ensemble equivalence with a long-range-cell
+  reference (WCA + Yukawa) within 1.7 standard errors for 1-5 sweep and 1-4
+  sub-sweep blocks; host Yukawa vs LAMMPS overlay 4e-13 (analytic and table SSP).
+* Acceptance (N=2400 SSP, T=0.15, A=2.1295, kappa=0.05612, Rc=6, not equilibrated):
+  uphill-block acceptance 0.276 / 0.208 / 0.149 / 0.108 for 1 / 2 / 4 / 8
+  sub-sweeps (8 = one sweep). Sub-sweep blocks (`lr_subsweeps`) are needed.
+* NOT done: H r=1 campaign runs at N=6400 from the MD state / the gas (item 3 of
+  the validation plan) and the cost comparison with variant B (item 4); AVBMC and
+  swap moves inside nested blocks are untested.
+* Known issue, pre-existing: the HMC step draws velocities with `velocity create`
+  (fixed kinetic energy), not Maxwell-Boltzmann, so the HMC move is not strictly
+  exact when U_long != 0 (the manuscript HMC section still says
+  Maxwell-Boltzmann). Needs a Gaussian momentum draw (separate fix).
+* The main LAMMPS build must be launched through `mpirun -np 1`
+  (`source ~/lammps_latest/env.sh`); direct launch aborts in `MPI_Init`.
+
+---
+
 ## 1. Goal
 
 Make Monte Carlo with MC_Checkerboard sample **exactly** the Hamiltonian

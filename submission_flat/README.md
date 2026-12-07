@@ -58,6 +58,7 @@ Lennard-Jones reduced units are used. Potentials are truncated and shifted at ra
 - **Temperature Annealing**: Linear temperature ramping capability
 - **Efficient Neighbor Lists**: Cell-based neighbor lists with periodic boundary conditions
 - **Hybrid Monte Carlo (HMC)**: Integration of GPU MC moves with LAMMPS Molecular Dynamics (MD) rigid body segments [4]
+- **Exact long-range corrector**: Optional nested MC for split Hamiltonians $U=U_\text{short}+U_\text{long}$ (shifted Yukawa between selected centres): blocks of short-range moves are accepted with $\min(1,e^{-\beta\Delta U_\text{long}})$, so cells stay short while the full Hamiltonian is sampled exactly (NVT)
 - **Restart Capability**: Checkpoint and restart functionality for long simulations
 - **NetCDF Trajectory Output**: Efficient binary format with integrated quaternions and metadata (~35× smaller than text files)
 
@@ -362,6 +363,29 @@ Internal LAMMPS molecular dynamics parameters can be optionally configured via t
 /
 ```
 All parameters are optional and have hard-coded defaults. In restart checkpoints (`input-restart.nml`), the active `&Lammps_Params` block is automatically preserved alongside `lammps = T` in `&Control_Params`.
+
+### Exact Long-Range Corrector (`&LongRange_Params`)
+
+For a Hamiltonian $U = U_\text{short} + U_\text{long}$, the MC kernels (checkerboard sweeps, AVBMC, swaps) sample $e^{-\beta U_\text{short}}$ and the cells only need to cover the short range. Mixing them with an HMC step that uses the *full* Hamiltonian samples neither distribution (the HMC acceptance does not re-weight the sweeps). The long-range corrector fixes this: a block of short-range moves is accepted as a whole with probability $\min(1, e^{-\beta[U_\text{long}(X_1)-U_\text{long}(X_0)]})$ and, if rejected, the saved state is restored exactly. Each block runs its operators forward or in reverse order with probability 1/2, which makes the composite kernel reversible. $U_\text{long}$ is a shifted Yukawa between selected centres, evaluated in double precision on the GPU:
+$U = k_BT\,\hat{A}\,[e^{-\kappa r}/r - e^{-\kappa R_c}/R_c]$ for $r<R_c$. NpT is not supported.
+
+```fortran
+&LongRange_Params
+  long_range   = .true.,     ! enable the corrector (default .false.)
+  lr_mode      = 'correct',  ! 'correct' or 'measure' (accept every block, log beta*dU)
+  n_block      = 1,          ! block length in MC iterations (sweeps)
+  lr_subsweeps = 0,          ! if 1,2,4,8: block = this many checkerboard sub-sweeps (overrides n_block)
+  yuk_A        = 2.1295,     ! amplitude A = U/kT (0 reproduces the legacy trajectory exactly)
+  yuk_kappa    = 0.05612,    ! inverse screening length
+  yuk_rc       = 6.0,        ! cutoff, must be <= min(Box)/2
+  yuk_types    = 0,          ! zero-based species whose centres interact (default: all)
+  lr_check     = .false.     ! verify bit-exact rollback and, at HMC steps, host Yukawa vs LAMMPS
+/
+```
+
+With `lammps = .true.` (SSP model) the Yukawa term is added to the LAMMPS pair style (`hybrid/overlay`), so the HMC step samples the full Hamiltonian. Use `lr_mode = 'measure'` first to choose the block size: it reports the mean/variance of $\beta\Delta U_\text{long}$ per block. The acceptance falls quickly with block length (for $N=2400$ SSP at $T^*=0.15$ the uphill-block acceptance is 0.28 for one sub-sweep and 0.11 for a full sweep), so sub-sweep blocks are usually needed. The periodic output prints the block statistics and `LR sample` lines with total energy, Yukawa energy per particle and total virial pressure. Validation inputs, results and the reversibility discussion are in [`test_cases/longrange_option_c/`](test_cases/longrange_option_c/README.md).
+
+> **Caveat:** the existing HMC step draws velocities with fixed kinetic energy (`velocity create`), not from a Maxwell–Boltzmann distribution, so for $U_\text{long}\neq0$ the HMC move is not strictly exact. The nested MC sampling does not depend on it.
 
 ### Thermodynamic Parameters
 - `temp0`, `temp1` - Initial and final temperatures (Kelvin)

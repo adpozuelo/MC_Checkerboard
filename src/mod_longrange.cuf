@@ -8,9 +8,9 @@ Module mod_longrange
 
    Logical, Public :: long_range = .False., lr_check = .False.
    Character(len=16), Public :: lr_mode = 'correct'
-   Integer, Public :: n_block = 1, yuk_types(10) = -1
+   Integer, Public :: n_block = 1, lr_subsweeps = 0, yuk_types(10) = -1
    Real(dkind), Public :: yuk_A = 0.0_dkind, yuk_kappa = 0.0_dkind, yuk_rc = 6.0_dkind
-   Namelist /LongRange_Params/ long_range, lr_mode, n_block, yuk_A, yuk_kappa, yuk_rc, yuk_types, lr_check
+   Namelist /LongRange_Params/ long_range, lr_mode, n_block, lr_subsweeps, yuk_A, yuk_kappa, yuk_rc, yuk_types, lr_check
    Public :: LongRange_Params, lr_selected, lr_validate, lr_energy_host, lr_energy_gpu
    Public :: lr_accept, lr_report
 
@@ -29,7 +29,9 @@ Contains
    Subroutine lr_validate(ntypes, box)
       Integer, Intent(In) :: ntypes
       Real(wp), Intent(In) :: box(3)
-      If (n_block < 1) Error Stop 'LongRange_Params: n_block must be positive'
+      If (lr_subsweeps == 0 .Or. yuk_A == 0.0_dkind) Then
+         If (n_block < 1) Error Stop 'LongRange_Params: n_block must be positive'
+      End If
       If (lr_mode /= 'correct' .And. lr_mode /= 'measure') Error Stop 'LongRange_Params: use correct or measure'
       If (Any(yuk_types < -1) .Or. Any(yuk_types >= ntypes)) Error Stop 'LongRange_Params: invalid 0-based species'
       If (.Not. All(ieee_is_finite([yuk_A, yuk_kappa, yuk_rc]))) Error Stop 'LongRange_Params: non-finite Yukawa parameter'
@@ -177,15 +179,19 @@ Contains
       Logical, Optional, Intent(In) :: final
       Real(dkind) :: variance, variance_reduced
       Character(len=14) :: heading
+      Character(len=24) :: block_definition
       heading = ' LR step'
       If (Present(final)) Then
          If (final) heading = ' LR final step'
       End If
       variance = m2_du/Real(Max(1_8,blocks-1),dkind)
       variance_reduced = m2_reduced/Real(Max(1_8,blocks-1),dkind)
-      Write(*,'(A,A,I0,2(A,I0),6(A,ES15.7))') Trim(heading), '=', step, ' blocks=', blocks, ' accepted=', accepted, &
+      block_definition = ''
+      If (long_range .And. yuk_A /= 0.0_dkind .And. lr_subsweeps > 0) &
+         Write(block_definition,'(A,I0,A)') ' block=', lr_subsweeps, ' sub-sweeps'
+      Write(*,'(A,A,I0,2(A,I0),6(A,ES15.7),A)') Trim(heading), '=', step, ' blocks=', blocks, ' accepted=', accepted, &
          ' rate=', Real(accepted,dkind)/Real(Max(1_8,blocks),dkind), ' mean_dU=', mean_du, &
          ' var_dU=', variance, ' sd_dU=', Sqrt(variance), ' gaussian=', Exp(-0.5_dkind*variance_reduced), &
-         ' mean_Metropolis=', sum_probability/Real(Max(1_8,blocks),dkind)
+         ' mean_Metropolis=', sum_probability/Real(Max(1_8,blocks),dkind), Trim(block_definition)
    End Subroutine lr_report
 End Module mod_longrange

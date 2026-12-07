@@ -10,6 +10,7 @@ included when both particle centres belong to selected species.
   long_range = .true.
   lr_mode = 'correct'
   n_block = 5
+  lr_subsweeps = 0
   yuk_A = 2.1295
   yuk_kappa = 0.05612
   yuk_rc = 6.0
@@ -19,8 +20,8 @@ included when both particle centres belong to selected species.
 ```
 
 Defaults are `long_range=.false.`, `lr_mode='correct'`, `n_block=1`,
-`yuk_A=0`, `yuk_kappa=0`, `yuk_rc=6`, `yuk_types=-1` (all entries) and
-`lr_check=.false.`. Distances, cutoff, and box lengths are in the MC's
+`lr_subsweeps=0`, `yuk_A=0`, `yuk_kappa=0`, `yuk_rc=6`,
+`yuk_types=-1` (all entries), and `lr_check=.false.`. Distances, cutoff, and box lengths are in the MC's
 reduced length units. Input `yuk_A` gives the amplitude in the dimensionless
 interaction `U/kT`. The energy used in MC and LAMMPS is
 
@@ -32,6 +33,15 @@ for minimum-image distances below `yuk_rc`. The energy is zero at and
 beyond the cutoff. The LAMMPS coefficient is updated if the temperature
 changes. A nonzero amplitude requires `yuk_rc <= min(Box)/2`. HMC with
 nonzero Yukawa requires SSP. NpT is rejected.
+
+`n_block` counts whole sweeps. With long range enabled and nonzero `yuk_A`,
+setting `lr_subsweeps` to `1`, `2`, `4`, or `8` overrides `n_block`. A value
+of `k` makes each non-HMC iteration run `8/k` corrected blocks of `k`
+checkerboard sub-sweeps each. A sub-sweep is one call to `subsweepgpu`.
+Periodic and final statistics report `block=k sub-sweeps` and count each
+sub-sweep block and each separately corrected move batch. Setting
+`lr_subsweeps=0` selects whole-sweep blocks. HMC scheduling and correction
+are unchanged.
 
 `correct` samples the Metropolis decision with the host RNG for uphill
 proposals. `measure` retains every proposal and logs its change in energy,
@@ -49,13 +59,19 @@ existing short-range calculations.
 - The checkerboard sweep selects offsets independently and uniformly with
   replacement. Each sub-sweep selects particles with replacement. This
   differs from visiting every sublattice once in a randomly permuted order.
-- A fixed sweep–shift–swap–AVBMC composition need not be reversible even if
-  its components are. For nonzero amplitude, blocks randomly execute the
-  scheduled operators forward or in reverse, including the swap sub-pass
-  order. Block boundaries are scheduled by iteration, independently of the
-  configuration. Output, HMC, equilibration, and the final iteration
-  can all shorten blocks. An AVBMC or VMMC batch scheduled on an HMC iteration
-  receives its own correction after HMC.
+- Whole-sweep blocks randomly execute the scheduled operators forward or in
+  reverse, including the swap sub-pass order. This symmetrizes the
+  sweep–shift–swap–AVBMC composition. Block boundaries are scheduled by
+  iteration, independently of the configuration. Output, HMC, equilibration,
+  and the final iteration can all shorten blocks. An AVBMC or VMMC batch
+  scheduled on an HMC iteration receives its own correction after HMC.
+- In sub-sweep mode the independently sampled offsets give the same sequence
+  probability in either order. With reversible short-range sub-sweeps, the
+  block proposal is already reversible and consumes no direction draw. The
+  state-independent cell shift runs between blocks, after the last sub-sweep
+  block of the iteration. The shift translates all particles together and
+  leaves pair distances invariant in real arithmetic. Any scheduled swap,
+  AVBMC, or VMMC batch then runs in its own corrected block, in that order.
 - `Shift_Cells` applies a random signed global translation and changes cell
   membership. There is no separate grid-offset scalar. Rebuilding cells
   from fractional `R` can change cell ordering and rounding, so rollback
@@ -70,7 +86,7 @@ existing short-range calculations.
   continue to advance after a rejection.
 - Changing displacements or swap cadence is confined to equilibration for
   nonzero amplitude. The zero-amplitude control follows the legacy move,
-  adaptation, and RNG schedule so it can reproduce the baseline.
+  adaptation, and RNG schedule even when `lr_subsweeps` is positive.
 - The reversibility argument assumes the existing short-range kernels are
   reversible in real arithmetic. It also assumes the HMC short potential
   matches the MC short potential for the chosen input. The existing HMC
@@ -125,12 +141,27 @@ The main LAMMPS build must be launched through `mpirun -np 1` (see
 `~/lammps_latest/env.sh`); starting MCCB directly aborts in `MPI_Init`.
 The ensemble check does not cover AVBMC or swap moves.
 
+
+### Sub-sweep blocks (`lr_subsweeps`)
+
+| Check | Result |
+| --- | --- |
+| Regression controls (T0, T1, T2) on the sub-sweep build | Unchanged: byte-identical with the option off and with `yuk_A=0`; 40 bit-exact rollbacks. |
+| Rollback with `lr_subsweeps=2`, strong Yukawa, `lr_check` | 480 bit-exact rollbacks; 480 blocks for 120 sweeps. |
+| T3 with 1, 2, 4 sub-sweeps (acceptance 0.939, 0.916, 0.891) | E/N, U_long/N, P within 1.2 standard errors of the reference (0.3, 0.5, 1.2 max). |
+| T4 `measure` with 1, 2, 4, 8 sub-sweeps | sd(beta dU) 2.58, 3.64, 5.14, 7.19; uphill acceptance 0.276, 0.208, 0.149, 0.108 (8 sub-sweeps reproduces the one-sweep result). |
+
+All six ensemble comparisons (3 whole-sweep, 3 sub-sweep) lie within 1.7
+standard errors. Neither the ensemble test nor the sub-sweep runs include
+AVBMC or swap moves.
+
 ## Files
 
 - `src/mod_longrange.cuf` implements Yukawa sums, the block acceptance
   decision and statistics.
 - `src/Main.cuf` schedules proposals, rollback, output and equilibration.
-- `src/MCsweep_Checkerboard.cuf` provides the reverse ordering of swap passes.
+- `src/MCsweep_Checkerboard.cuf` provides partial checkerboard sweeps and the
+  reverse ordering of swap passes.
 - `src/Read_input_data_nml.cuf` reads, echoes, validates ensemble settings and
   writes the optional group to restart inputs.
 - `src/Tools.cuf` accepts a total energy for thermodynamic averages.

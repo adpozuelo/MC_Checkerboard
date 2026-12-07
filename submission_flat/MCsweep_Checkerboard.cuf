@@ -2,11 +2,9 @@
 ! SUBROUTINE: MCsweep
 ! ==============================================================================
 ! DESCRIPTION:
-!   Performs one complete Monte Carlo sweep over all checkerboard sets.
-!   Each set contains non-overlapping cells that can be updated simultaneously
-!   on the GPU without conflicts. For each set, randomly selects one of the
-!   8 possible offset patterns and calls GPU kernel to perform translation
-!   and rotation moves for all particles in that set.
+!   Performs nsub checkerboard sub-sweeps (Nset_Cell by default). Each sub-sweep selects one
+!   of the 8 offset patterns independently, with replacement. Its cells
+!   can update in parallel, and each cell samples particles with replacement.
 !
 ! PARALLEL STRATEGY:
 !   The checkerboard decomposition allows conflict-free parallel MC moves.
@@ -21,7 +19,7 @@
 ! DATE:
 !   February 2026
 ! ==============================================================================
-Subroutine MCsweep()
+Subroutine MCsweep(nsub, count_cells)
 
      Use set_precision
      Use potential
@@ -33,13 +31,16 @@ Subroutine MCsweep()
      Use cuda_fortran, only: subsweepgpu
      Implicit None     ! Added to catch variable typos
      
-     Integer    :: I, J
-     Integer    :: Indx, Nat_aux
+     Integer, Optional, Intent(In) :: nsub
+     Logical, Optional, Intent(In) :: count_cells
+     Integer    :: I, Indx, sub_sweeps
      Integer, Dimension(0:Ndim-1) :: Offset
      Real(wp)   :: rnd ! Explicitly declared for the RNG
 
-     ! Loop over all checkerboard sets
-     Do I=1,Nset_Cell
+     ! Draw one checkerboard set per sub-sweep
+     sub_sweeps = Nset_Cell
+     If (Present(nsub)) sub_sweeps = nsub
+     Do I=1,sub_sweeps
 
         ! Randomly select one of the 8 offset patterns to reduce grid artifacts
         Call Random_number(rnd)
@@ -66,6 +67,9 @@ Subroutine MCsweep()
      EndDo
      
      ! Count number of non-empty cells for statistics
+     If (Present(count_cells)) Then
+        If (.Not. count_cells) Return
+     End If
      Do I=0, Ntot_Cell-1
          If( Nat_Cell(i) > 0 ) Then
              no_mc_real = no_mc_real +1 
@@ -231,48 +235,38 @@ End Subroutine Convert_CB_RU
 !   - Intra-cell swaps: Tested across all 8 checkerboard subsets in parallel.
 !   - Long-range cross-cell swaps: Tested between distant paired disjoint cells.
 ! ==============================================================================
-Subroutine MCswap_Checkerboard()
+Subroutine MCswap_Checkerboard(reverse)
+   Use set_precision
+   Use potential
+   Use Cell
+   Use rundata
+   Use properties
+   Use cuda_fortran, Only: subsweep_swap_gpu, subsweep_cross_swap_gpu
+   Implicit None
 
-     Use set_precision
-     Use potential
-     Use Cell
-     Use rundata
-     Use utils
-     Use configuration
-     Use properties
-     Use cuda_fortran, only: subsweep_swap_gpu, subsweep_cross_swap_gpu
-     Implicit None
-     
-     Integer    :: I, Indx
-     Integer, Dimension(0:Ndim-1) :: Offset
-     Real(wp)   :: rnd
+   Logical, Intent(In) :: reverse
+   Integer :: pass, stride, nsets, i, indx
+   Integer :: offset(0:ndim-1)
+   Real(wp) :: rnd
 
-      If (.not. swap_moves .or. Npart_types < 2) Return
+   If (.Not. swap_moves .Or. Npart_types < 2) Return
 
-     ! 1. Intra-cell swaps across all 8 checkerboard subsets
-     Do I = 1, Nset_Cell
-        Call Random_number(rnd)
-        Indx = int(rnd*8.0)+1
-        if (Indx > 8) Indx = 8
-        if (Indx < 1) Indx = 1
-        Offset(0) = Indx_Set(Indx, 1)
-        Offset(1) = Indx_Set(Indx, 2)
-        Offset(2) = Indx_Set(Indx, 3)
-
-        Call subsweep_swap_gpu(Offset, nswap_att, nswap_acc, En_tot)
-     End Do
-
-     ! 2. Long-range cross-cell swaps between paired distant cells
-     Do I = 1, 4
-        Call Random_number(rnd)
-        Indx = int(rnd*8.0)+1
-        if (Indx > 8) Indx = 8
-        if (Indx < 1) Indx = 1
-        Offset(0) = Indx_Set(Indx, 1)
-        Offset(1) = Indx_Set(Indx, 2)
-        Offset(2) = Indx_Set(Indx, 3)
-
-        Call subsweep_cross_swap_gpu(Offset, nswap_att, nswap_acc, En_tot)
-     End Do
-
+   ! Intra-cell and cross-cell passes each sample offsets independently.
+   ! The adjoint executes the two passes in opposite order.
+   stride = Merge(-1,1,reverse)
+   Do pass = (3-stride)/2, (3+stride)/2, stride
+      nsets = Merge(Nset_Cell,4,pass == 1)
+      Do i = 1, nsets
+         Call Random_number(rnd)
+         indx = Max(1,Min(8,Int(rnd*8.0)+1))
+         offset(0) = Indx_Set(indx,1)
+         offset(1) = Indx_Set(indx,2)
+         offset(2) = Indx_Set(indx,3)
+         If (pass == 1) Then
+            Call subsweep_swap_gpu(offset, nswap_att, nswap_acc, En_tot)
+         Else
+            Call subsweep_cross_swap_gpu(offset, nswap_att, nswap_acc, En_tot)
+         End If
+      End Do
+   End Do
 End Subroutine MCswap_Checkerboard
