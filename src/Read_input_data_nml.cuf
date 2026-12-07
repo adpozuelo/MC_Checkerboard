@@ -8,6 +8,7 @@ Subroutine Write_Input_File(istep)
    Use configuration, Only : ndim
    Use potential
    Use utils
+   Use mod_longrange
    Implicit None
    Integer :: istep, istep_ini_new
    Integer :: J, Indx, Indx_tor, Indx_tor2, I, Indx2, K, Indx1, M
@@ -237,6 +238,7 @@ Subroutine Write_Input_File(istep)
       EndIf
    End If
 
+   If (long_range) Write(21, NML=LongRange_Params)
    Close(21)
 End Subroutine Write_Input_File
 
@@ -252,6 +254,7 @@ Subroutine Read_Input_Data
    Use configuration, Only : ndim
    Use potential 
    Use utils
+   Use mod_longrange
    Implicit None
    Integer :: i, j, k, l, m, Indx, Indx1, Indx2, ios, Indx_tor, Indx_tor2
    Integer :: i_fila, i_columna
@@ -329,6 +332,16 @@ Subroutine Read_Input_Data
    rewind(20)
    read(20, NML=Lammps_Params, iostat=ios_lmp)
    rewind(20)
+   Read(20, NML=LongRange_Params, IOSTAT=ios)
+   If (ios > 0) Error Stop 'Invalid LongRange_Params namelist'
+   rewind(20)
+   If (long_range) Then
+      If (NpT) Error Stop 'LongRange_Params: NpT is unsupported'
+      If (.Not. All(ieee_is_finite([temp0,temp1])) .Or. Min(temp0,temp1) <= 0.0_wp) &
+         Error Stop 'LongRange_Params: temperature must be finite and positive'
+      If (displ_update .And. Neq == 0) Write(*,'(A)') ' Long range: displacement adjustment requested with Neq=0'
+      Write(*, NML=LongRange_Params)
+   End If
 
    ! Synchronize LAMMPS parameters from Lammps_Params namelist aliases
    if (timestep > 0.0_wp) tstep_hmc = timestep

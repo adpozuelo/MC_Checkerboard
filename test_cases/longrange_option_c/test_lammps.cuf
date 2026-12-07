@@ -1,0 +1,71 @@
+! CPU-only integration check using the production includes and diagnostic.
+Program test_lammps_yukawa
+   Use set_precision
+   Use, Intrinsic :: ieee_arithmetic, Only: ieee_is_finite
+   Use configuration
+   Use potential
+   Use rundata
+   Use mod_longrange
+   Use lammps_hmc_wrapper, Only: lmp, init_hmc_lammps, setup_lammps_system, check_hmc_yukawa, close_hmc_lammps
+   Implicit None
+
+   Character(len=16) :: mode
+   Real(wp), Parameter :: s = 0.57735027_wp
+   Real(wp), Parameter :: tetra(12) = [s,s,s,s,-s,-s,-s,s,-s,-s,-s,s]
+   Real(dkind) :: full, restored, final
+   Integer :: i
+
+   Call Get_command_argument(1,mode)
+   pot_int = 2
+   model = 'SSP'
+   lammps_gpu = .False.
+   lammps_skin = 0.3_wp
+   lammps_thermo = 0
+   tstep_hmc = 0.001_wp
+   table_lammps = mode == 'table'
+   table_file_lammps = 'salr_lmp'
+   Npart_types = 2
+   Nrb_sites_max = 4
+   Allocate(Nrb_sites(0:1), sigma_LJ(0:3), epsilon_LJ(0:3), patch(0:23))
+   Nrb_sites = [4,4]
+   sigma_LJ = [1.0_wp,1.0_wp,1.0_wp,1.0_wp]
+   epsilon_LJ = sigma_LJ
+   patch = [tetra,tetra]
+   Allocate(Vpot_Matrix(0:63))
+   Vpot_Matrix = 1.0_wp
+   Rc_factor = 2.0_wp
+   Rcp_factor = 0.3_wp
+   sigp_factor = 0.1_wp
+   epsp_factor = 0.2_wp
+   patch_radial_factor = 0.5_wp
+   temp0 = 0.154_wp
+   temp = temp0
+   box = 16.0_wp
+   natoms = 4
+   Allocate(r(0:11),q(0:15),itype(0:3))
+   r = [0.984375_wp, 0.25_wp, 0.25_wp, 0.046875_wp, 0.25_wp, 0.25_wp, &
+        0.10_wp, 0.33_wp, 0.3125_wp, 0.40_wp, 0.35_wp, 0.40_wp]
+   itype = [0,0,1,1]
+   q = 0.0_wp
+   Do i = 0, natoms-1
+      q(4*i) = 1.0_wp
+   End Do
+   long_range = .True.
+   yuk_A = 2.1295_dkind
+   yuk_kappa = 0.05612_dkind
+   yuk_rc = 6.0_dkind
+   yuk_types(1) = 0
+
+   Call init_hmc_lammps(0)
+   Call setup_lammps_system()
+   full = lmp%extract_compute("hmc_pe", 0, 0)%r64
+   Call check_hmc_yukawa(0,full)
+   Call lmp%command('run 0')
+   restored = lmp%extract_compute("hmc_pe", 0, 0)%r64
+   If (Abs(restored-full) > 1.0e-12_dkind) Error Stop 'Yukawa energy was not re-enabled'
+   Call lmp%command('run 5')
+   final = lmp%extract_compute("hmc_pe", 0, 0)%r64
+   If (.Not. ieee_is_finite(final)) Error Stop 'non-finite rigid NVE energy'
+   Write(*,'(A,2ES24.15)') ' CPU rigid NVE PE before after ', full, final
+   Call close_hmc_lammps()
+End Program test_lammps_yukawa

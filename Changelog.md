@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Option C long-range corrector
+
+- Add optional NVT short-range MC blocks with a shifted Yukawa Metropolis
+  correction, selected centre species, and double-precision CPU and CUDA energy
+  calculations. Measure mode records proposed energy changes without rejecting
+  blocks. SSP HMC adds the Yukawa as a LAMMPS overlay.
+- Report block acceptance and energy-change statistics, and include the Yukawa
+  energy and virial in periodic thermodynamic averages.
+
 ## [2.10.2] - 2026-12-07
 
 ### Fixed
