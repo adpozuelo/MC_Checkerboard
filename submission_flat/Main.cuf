@@ -57,6 +57,7 @@ Program MCCB_gpu
    Use netcdf_trajectory
    Use mod_clusters
    Use mod_avbmc
+   Use mod_vmmc, Only: vmmc_batch, vmmc_report
    Use lammps_hmc_wrapper, only: init_hmc_lammps, execute_hmc_step, close_hmc_lammps
    Use mod_hs_virial_accum, only: mod_hs_virial_accum_dealloc
 
@@ -76,6 +77,8 @@ Program MCCB_gpu
 
    ! Array for NetCDF per-atom instantaneous energies
    Real(wp), Allocatable :: atom_energies_host(:)
+   Logical :: vmmc_changed
+   Real(dkind) :: vmmc_energy
    Integer, Allocatable :: avbmc_cluster_mask(:)
 
    ! --------------------------------------------------------------------------
@@ -136,7 +139,7 @@ Program MCCB_gpu
 
    write(*,'(A)') c_blue // '========================================================================================' // c_reset
    write(*,'(A)') c_cyan // '                            HYBRID MCCB-gpu/LAMMPS SIMULATION ENGINE                            ' // c_reset
-   write(*,'(A)') c_cyan // '                                     Version 2.9.2                                      ' // c_reset
+   write(*,'(A)') c_cyan // '                                     Version 2.10.2                                     ' // c_reset
    write(*,'(A)') c_blue // '----------------------------------------------------------------------------------------' // c_reset
    write(*,'(A)') c_cyan // ' Authors: A. Diaz-Pozuelo, E. Lomba, and E.G. Noya (IQF-CSIC)                           ' // c_reset
    write(*,'(A)') c_cyan // ' Based on original CUDA-C MC code by E.G. Noya (https://github.com/evanoya/MC_GPU)       ' // c_reset
@@ -167,6 +170,18 @@ Program MCCB_gpu
    ! --------------------------------------------------------------------------
    write(*,'(A)') c_yellow // ' >>> Initializing System and Reading Data...' // c_reset
    Call Read_input_data
+   ! Seed the host RNG (VMMC, AVBMC, volume moves, swaps, cell shuffling) from the
+   ! input seed; before 2.9.4 the host stream was identical in every run.
+   Block
+      Integer :: nseed, is
+      Integer, Allocatable :: put(:)
+      Call Random_seed(size=nseed)
+      Allocate(put(nseed))
+      Do is = 1, nseed
+         put(is) = Int(Mod(seed*7919_8+104729_8*is, 2147483629_8))
+      End Do
+      Call Random_seed(put=put)
+   End Block
    if (argc < 3 .and. lammps_gpuid >= 0) then
       lammps_devNum = lammps_gpuid
    end if
@@ -374,16 +389,18 @@ Program MCCB_gpu
          !   - Patchy models (pot_int >= 1): Nmove/2 translations + Nmove/2 rotations
          !     = Nmove total trial moves per particle per sweep.
          ! ====================================================================
-         Call MCsweep()
-         ! >>> ADD THIS FORCIBLE SYNC <<<
-         ! Ensure all GPU writes to Sphere_Cell are done before CPU touches it
-         istat = cudaDeviceSynchronize()
-         ! Randomly shift cell boundaries to avoid artifacts
-         Call Random_number(rnd)
-         disp(:) = rnd*disp_max(:)
-         Call Random_number(rnd)
-         vec(:)  = vec_shift ( int(rnd*size(vec_shift,1))+1, :)
-         Call Shift_Cells(vec,disp)
+         If (.Not. vmmc .Or. Nmove /= 0) Then
+            Call MCsweep()
+            ! >>> ADD THIS FORCIBLE SYNC <<<
+            ! Ensure all GPU writes to Sphere_Cell are done before CPU touches it
+            istat = cudaDeviceSynchronize()
+            ! Randomly shift cell boundaries to avoid artifacts
+            Call Random_number(rnd)
+            disp(:) = rnd*disp_max(:)
+            Call Random_number(rnd)
+            vec(:)  = vec_shift ( int(rnd*size(vec_shift,1))+1, :)
+            Call Shift_Cells(vec,disp)
+         End If
 
          ! Perform Identity Swap moves on GPU if enabled (multicomponent mixtures, all potentials)
          If (swap_moves .and. Npart_types >= 2 .and. mod(I, Nswapf) == 0) Then
@@ -405,6 +422,21 @@ Program MCCB_gpu
             Call Accumulate_HS_Virial_Histogram()
          EndIf
       end if
+
+      If (vmmc) Then
+         If (Mod(i,n_vmmc) == 0) Then
+            Call Convert_CB_RU
+            Call vmmc_batch(vmmc_changed)
+            If (vmmc_changed) Then
+               Call repopulate_checkerboard_cells()
+               vmmc_energy = En_tot
+               Call CB_system_energy_gpu(1)
+               If (Ecpu_check .And. Abs(En_tot-vmmc_energy) > 1.0e-4_dkind*Max(1.0_dkind,Abs(En_tot),0.05_dkind*Natoms)) &
+                  Write(*,'(A,I0,A,ES12.4)') ' VMMC host/GPU energy drift at step ', i, ': ', En_tot-vmmc_energy
+            End If
+         End If
+         If (Mod(i,Nsave) == 0) Call vmmc_report(i)
+      End If
 
       ! Accumulate averages and adjust parameters
       If (mod(i,Nsave)==0) Then
@@ -778,6 +810,7 @@ Program MCCB_gpu
                                                     ' | Drift = ', abs(En_tot - En_tot_old)
 
    call close_hmc_lammps()
+   If (vmmc) Call vmmc_report(i-1, histogram=.True.)
    call clusters_dealloc()
    call avbmc_finalize()
    if (allocated(avbmc_cluster_mask)) deallocate(avbmc_cluster_mask)

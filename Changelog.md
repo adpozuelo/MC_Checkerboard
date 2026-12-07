@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   For independently varied box lengths (`iscale = 1, 2`) the flat-length shape
   measure is kept and the acceptance is unchanged.
 - Version strings updated: README, start-up banner and NetCDF `programVersion`.
+- `submission_flat/` (CPC submission layout) synchronized with the 2.10.2 sources,
+  including `mod_vmmc.cuf`, Changelog, README and INSTALL; it builds with its
+  flat Makefile. README: relative link to INSTALL.md.
 
 ## [2.10.1] - 2026-11-30
 

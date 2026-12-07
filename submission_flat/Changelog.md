@@ -7,6 +7,107 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.10.2] - 2026-12-07
+
+### Fixed
+
+- NpT volume moves (`Volume_move.cuf`): the isotropic move (`iscale = 0`) proposes
+  a box length uniformly in $L$, not a volume uniformly in $V$, so the acceptance
+  must include the Jacobian $dV/dL = 3L^2$, i.e. $(N+2/3)\ln(V'/V)$ instead of
+  $N\ln(V'/V)$. The rule was already documented in the README but was missing in
+  the code. The correction is $O(1/N)$; the large-system NpT/NVT benchmarks in
+  `test_cases/npt_nvt_consistency` predate it and are kept as historical data.
+  For independently varied box lengths (`iscale = 1, 2`) the flat-length shape
+  measure is kept and the acceptance is unchanged.
+- Version strings updated: README, start-up banner and NetCDF `programVersion`.
+- `submission_flat/` (CPC submission layout) synchronized with the 2.10.2 sources,
+  including `mod_vmmc.cuf`, Changelog, README and INSTALL; it builds with its
+  flat Makefile. README: relative link to INSTALL.md.
+
+## [2.10.1] - 2026-11-30
+
+### Fixed
+
+- AVBMC: `avbmc_classify_graph`, `avbmc_validate_graph` and `avbmc_relocate_graph`
+  declared the position array as `coords(:)` (lower bound 1) while the code
+  stores `r(0:natoms*ndim-1)` and indexes it from 0, so the incrementally
+  updated graph of the proposed state was built from shifted coordinates. The
+  reverse proposal weights, and hence the acceptance, were wrong whenever the
+  geometry-bias weights were active (`avbmc_geometry_bias` = 4, always), and
+  detailed balance was violated. The dummy arguments are now `coords(0:)`.
+  The effect is largest for small, strongly bound systems. It was found in the
+  LJ4 test (see the 2.10.0 known issue, now resolved). The defective code was
+  introduced with the incremental graph update and geometry weights in `f273ced`
+  (2.9.1 follow-up), so versions 2.9.2, 2.9.3, 2.9.4 and 2.10.0 are affected when
+  AVBMC is enabled; 2.9.1 and earlier do not contain this code.
+- Validation: host probe (`test_cases/avbmc_db`) with 99,525 graph and 91,104
+  detailed-balance flux checks, failing 13,386 of 38,424 checks before the fix.
+  GPU LJ4 sampling (16 seeds, H200): MC+AVBMC and MC+AVBMC+VMMC agree with plain
+  MC within 2.2 sigma in every metric (before: 4-8 sigma).
+
+### Added
+
+- `test_cases/avbmc_db`: host detailed-balance probe for the AVBMC proposal.
+- `test_cases/vmmc3d/cases.py`: `avbmc_k1` and `avbmc_m1` diagnostic modes.
+
+---
+
+## [2.10.0] - 2026-11-28
+
+### Added
+
+- Host virtual-move Monte Carlo for LJ, TABLE, LJG, SSP and SB with rigid
+  3D translations and rotations, corrected forward and reverse linking,
+  NVT and NpT support, and independent AVBMC scheduling.
+- Restartable VMMC controls, VMMC-only sampling with `Nmove=0`, cumulative
+  move diagnostics and a final pseudocluster-size histogram.
+- Host tests for rigid-rotation invariance and incremental energy, plus
+  GPU smoke and canonical sampling cases.
+- Validation (H200/Blackwell cluster): with `vmmc=.false.` the energies and
+  trajectories of HS, LJ and SSP are identical to 2.9.4. VMMC-only and MC+VMMC
+  reproduce plain MC (energy, pressure, cluster-size fractions within three
+  combined standard errors) for a strongly bound LJ4 and a tabulated shifted LJ
+  (16 independent seeds, all deviations below 1.5 sigma; pseudoclusters larger
+  than two on 0.5% of attempts), a three-particle SSP system and a
+  128-particle SSP system.
+
+### Known issue (resolved in 2.10.1)
+
+- In the strongly bound four-particle LJ test (`LJ4`), MC+AVBMC without VMMC
+  deviates reproducibly from plain MC (size-1 fraction +5 sigma, size-2 fraction
+  -7 sigma, energy +4 sigma; 16 seeds). The combined MC+AVBMC+VMMC mode shows the
+  same deviation, while MC+VMMC does not. The AVBMC sampling of such tiny, strongly
+  bound systems has not been validated; `both` is therefore not part of the LJ4/TABLE4
+  acceptance criteria until this is understood.
+
+## [2.9.4] - 2026-11-27
+
+### Fixed
+
+- The host-side Fortran random number generator (AVBMC, volume moves, identity
+  swaps and the shuffling of cell lists) was never seeded from the input `seed`,
+  so its stream was identical in every run. GPU move kernels (curand) were already
+  seeded correctly. Runs with different seeds therefore differed only through the
+  GPU stream, and replicas of host-dominated sampling (for example AVBMC-only or
+  volume-move sequences) were partially correlated. The host generator is now
+  seeded deterministically from `seed` right after the input is read. Sampling
+  distributions are unchanged; trajectories from earlier versions are not
+  reproducible bit for bit.
+
+## [2.9.3] - 2026-11-27
+
+### Fixed
+
+- LJG total and per-particle energies, virials, and the energy calculations for
+  AVBMC and identity swaps now use the same per-patch torsional reference vectors
+  as ordinary translation and rotation moves. This corrects reported and
+  recomputed energies and the resulting checkpoint drift when reference vectors
+  differ from patch directions. Ordinary moves already sampled the reference-vector
+  definition. All evaluators now explicitly skip a torsional patch pair when
+  either reference has zero projection perpendicular to the bond. Inputs with
+  `Bool_tor=0` or reference vectors equal to the patch directions use the same
+  energy definition as before.
+
 ## [2.9.2] - 2026-11-26
 
 ### Fixed
