@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [2.10.2] - 2026-12-07
 
 ### Fixed
 
@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `test_cases/npt_nvt_consistency` predate it and are kept as historical data.
   For independently varied box lengths (`iscale = 1, 2`) the flat-length shape
   measure is kept and the acceptance is unchanged.
+- Version strings updated: README, start-up banner and NetCDF `programVersion`.
 
 ## [2.10.1] - 2026-11-30
 
