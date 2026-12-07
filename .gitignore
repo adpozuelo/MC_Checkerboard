@@ -157,8 +157,6 @@ test_cases/sb_avbmc_*/rhoprof*.dat
 /test_cases/ssp_avbmc_clusters_benchmark/packing_matched_growth_2026_11/
 /test_cases/ssp_avbmc_clusters_benchmark/ratio_1to2_radius_2026_11/
 /test_cases/ssp_avbmc_clusters_benchmark/prepare_corrected_runs.py
-/test_cases/avbmc_detailed_balance/cluster_mixture_ideal_gas_2026-11-09.md
-/test_cases/avbmc_detailed_balance/cluster_mixture_reference.py
 /test_cases/avbmc_detailed_balance/gpu_zero_epsilon/
 /test_cases/avbmc_detailed_balance/graph_fix_zero_epsilon_2026_11_19/
 /test_cases/avbmc_detailed_balance/hold_dependency_jobs.sh
