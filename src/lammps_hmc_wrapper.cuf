@@ -8,9 +8,10 @@
 
 module lammps_hmc_wrapper
     use, intrinsic :: iso_c_binding
+    use, intrinsic :: iso_fortran_env, only: int64
     use liblammps ! Native LAMMPS Fortran module
     use set_precision
-    use mod_longrange, only: long_range, yuk_A, yuk_kappa, yuk_rc, lr_selected, lr_check, lr_energy_host
+    use mod_longrange, only: long_range, yuk_A, yuk_kappa, yuk_rc, lr_selected, lr_check, lr_energy_host, lr_energy_gpu
     implicit none
 
     type(lammps) :: lmp
@@ -21,6 +22,8 @@ module lammps_hmc_wrapper
     integer :: lammps_gpu_id_global = 0
     real(c_double), allocatable, target :: pos_real(:)
     integer(c_int), allocatable, target :: atom_types_lmp(:)
+    real(c_double), allocatable, target, private :: velocities_lmp(:), mass_lmp(:)
+    private :: refresh_hmc_velocities, hmc_atom_mass
 
 contains
 
@@ -78,6 +81,8 @@ contains
         lmp_system_loaded = .false.
         if (allocated(pos_real)) deallocate(pos_real)
         if (allocated(atom_types_lmp)) deallocate(atom_types_lmp)
+        if (allocated(velocities_lmp)) deallocate(velocities_lmp)
+        if (allocated(mass_lmp)) deallocate(mass_lmp)
     end subroutine close_hmc_lammps
 
     subroutine uppercase_str(str)
@@ -435,6 +440,60 @@ contains
     end subroutine set_yukawa_coefficients
 
 
+    pure function hmc_atom_mass(pot_int, atom_type) result(mass)
+        integer, intent(in) :: pot_int, atom_type
+        real(c_double) :: mass
+
+        mass = 1.0_c_double
+        if (pot_int == 2 .and. mod(atom_type,2) == 0) mass = 0.02_c_double
+    end function hmc_atom_mass
+
+    subroutine refresh_hmc_velocities(istep)
+        use rundata, only: seed, temp, hmc_mb_velocities
+        integer, intent(in) :: istep
+        integer :: i, n, nseed
+        integer, allocatable :: saved_seed(:), draw_seed(:)
+        integer(int64) :: state
+        real(c_double) :: u(2), radius, angle
+        real(c_double), parameter :: two_pi = 2.0_c_double * acos(-1.0_c_double)
+        character(len=128) :: cmd
+
+        if (.not. hmc_mb_velocities) then
+            write(cmd, '(A, F15.7, A, I8, A)') "velocity all create ", temp, " ", seed + istep, " loop geom"
+            call lmp%command(cmd)
+            return
+        end if
+
+        ! Save the host MC random stream. Expand the seed and step into the
+        ! compiler's seed vector using modular arithmetic without overflow.
+        call random_seed(size=nseed)
+        allocate(saved_seed(nseed), draw_seed(nseed))
+        call random_seed(get=saved_seed)
+        state = modulo(104729_int64 * int(seed,int64) + int(istep,int64), 2147483646_int64) + 1_int64
+        do i = 1, nseed
+            state = modulo(48271_int64 * state, 2147483647_int64)
+            draw_seed(i) = int(state)
+        end do
+        call random_seed(put=draw_seed)
+
+        n = size(velocities_lmp)
+        do i = 1, n, 2
+            call random_number(u)
+            radius = sqrt(-2.0_c_double * log(1.0_c_double-u(1)))
+            angle = two_pi * u(2)
+            velocities_lmp(i) = radius * cos(angle)
+            if (i < n) velocities_lmp(i+1) = radius * sin(angle)
+        end do
+        call random_seed(put=saved_seed)
+
+        do i = 1, size(atom_types_lmp)
+            velocities_lmp(3*i-2:3*i) = velocities_lmp(3*i-2:3*i) * &
+                sqrt(real(temp,c_double) / mass_lmp(i))
+        end do
+        call lmp%scatter_atoms("v", velocities_lmp)
+    end subroutine refresh_hmc_velocities
+
+
     ! ==============================================================================
     ! SUBROUTINE: setup_lammps_system
     ! ==============================================================================
@@ -451,7 +510,7 @@ contains
         use configuration
         use potential
         use rundata, only: pot_int, model, temp, seed, Nmc_hmc, Nmd_hmc, tstep_hmc, &
-                           lammps_skin, lammps_thermo, lammps_gpu
+                           lammps_skin, lammps_thermo, lammps_gpu, hmc_mb_velocities
         implicit none
         integer :: i, j, it, idx, n_patches, n_types, total_atoms
         real(wp) :: R_rot(3,3), PX, PY, PZ, p_x, p_y, p_z, sigma_ii
@@ -482,6 +541,13 @@ contains
 
         if (allocated(atom_types_lmp)) deallocate(atom_types_lmp)
         allocate(atom_types_lmp(total_atoms))
+
+        if (allocated(velocities_lmp)) deallocate(velocities_lmp)
+        if (allocated(mass_lmp)) deallocate(mass_lmp)
+        if (hmc_mb_velocities) then
+            allocate(velocities_lmp(3 * total_atoms), mass_lmp(total_atoms))
+            mass_lmp = 1.0_c_double
+        end if
 
         ! 3. Populate initial coordinates and atom types
         idx = 0
@@ -519,6 +585,14 @@ contains
                             pos_real(3*(idx-1) + 3) = R(3*(i-1)+2)*Box(2) + p_z
                         end if
                         atom_types_lmp(idx) = int(2*it + 2, c_int)
+                        if (hmc_mb_velocities) then
+                            ! Split the principal moments of symmetric SSP bodies.
+                            ! Recreating rigid/nve must recover the same body axes
+                            ! up to sign, since NO_SQUISH splits by principal axis.
+                            ! The offsets sum to zero and affect only the kinetic energy.
+                            mass_lmp(idx) = hmc_atom_mass(pot_int, 2*it + 2) * &
+                                (1.0_c_double + 0.2_c_double * (2*j - (n_patches-1))/max(1,n_patches-1))
+                        end if
                     end do
                 end if
             end do
@@ -543,16 +617,9 @@ contains
         write(99, *)
         write(99, '("Masses")')
         write(99, *)
-        if (pot_int == 2) then
-            do i = 0, Npart_types - 1
-                write(99, '(I5, F10.4)') 2*i + 1, 1.0_wp
-                write(99, '(I5, F10.4)') 2*i + 2, 0.02_wp
-            end do
-        else
-            do i = 0, Npart_types - 1
-                write(99, '(I5, F10.4)') i + 1, 1.0_wp
-            end do
-        end if
+        do i = 1, n_types
+            write(99, '(I5, F10.4)') i, hmc_atom_mass(pot_int, i)
+        end do
         write(99, *)
         write(99, '("Atoms")')
         write(99, *)
@@ -585,6 +652,10 @@ contains
         call lmp%command("atom_style full")
         call lmp%command("boundary p p p")
         call lmp%command("read_data lammps_hmc.data")
+        if (pot_int == 2 .and. hmc_mb_velocities) then
+            call lmp%command("fix hmc_mass all property/atom rmass ghost yes")
+            call lmp%scatter_atoms("rmass", mass_lmp)
+        end if
         write(cmd, '(A, F15.7)') "timestep ", tstep_hmc
         call lmp%command(cmd)
 
@@ -624,11 +695,36 @@ contains
         call lmp%command("compute hmc_pe all pe")
 
         ! Initial warm-up run 0 to construct neighbor lists and GPU buffers
-        call lmp%command("velocity all create 0.1 12345 loop geom")
+        if (.not. hmc_mb_velocities) call lmp%command("velocity all create 0.1 12345 loop geom")
         call lmp%command("run 0")
 
         lmp_system_loaded = .true.
     end subroutine setup_lammps_system
+
+
+    subroutine initialize_hmc_momenta(istep)
+        use rundata, only: pot_int, hmc_mb_velocities
+        integer, intent(in) :: istep
+
+        if (pot_int == 2) then
+            call lmp%command("unfix hmc_rigid")
+            call lmp%command("set group all image 0 0 0")
+            if (hmc_mb_velocities) then
+                call lmp%command("fix hmc_rigid all rigid/nve molecule reinit no")
+            else
+                call lmp%command("fix hmc_rigid all rigid/nve molecule")
+            end if
+        end if
+        call lmp%command("reset_timestep 0")
+
+        ! FixRigid::init calls setup_bodies_dynamic on the first run even
+        ! with reinit no. It derives COM velocity and angular momentum from
+        ! the scattered site velocities. FixRigid::setup calls set_v, so
+        ! compute ke then sums the translational and rotational body KE.
+        ! reinit no keeps the projected body state for the subsequent MD run.
+        call refresh_hmc_velocities(istep)
+        call lmp%command("run 0")
+    end subroutine initialize_hmc_momenta
 
 
     subroutine check_hmc_yukawa(istep, full_pe)
@@ -651,11 +747,13 @@ contains
     end subroutine check_hmc_yukawa
 
     subroutine execute_hmc_step(istep)
+        use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
         use set_precision
         use configuration
         use potential
         use rundata, only: pot_int, model, temp, seed, Nmc_hmc, Nmd_hmc, tstep_hmc, &
-                           lammps_skin, lammps_thermo, lammps_gpu, swap_moves
+                           lammps_skin, lammps_thermo, lammps_gpu, swap_moves, hmc_mb_velocities
+        use properties, only: En_tot
         use Cell
         use utils, only: c_green, c_red, c_reset
         use cudafor, only : cudaEvent, cudaEventCreate, cudaEventRecord, cudaEventSynchronize, cudaEventElapsedTime, cudaEventDestroy
@@ -665,18 +763,22 @@ contains
         integer :: i, j, k, l, it, idx, total_atoms, n_patches, n_types
         character(len=512) :: cmd
         real(wp) :: R_rot(3,3), PX, PY, PZ, p_x, p_y, p_z, sigma_ii
-        real(c_double) :: E_initial, E_final, E_initial_pe, E_final_pe, E_final_ke
+        real(c_double) :: E_initial, E_final, E_initial_pe, E_initial_ke, E_final_pe, E_final_ke
+        real(dkind) :: short_energy_saved, long_energy
+        real(wp), allocatable :: sphere_saved(:)
+        integer, allocatable :: list_saved(:), nat_saved(:)
         real(wp) :: rnd_val
         real(wp) :: u_x_0(3), u_y_0(3), u_z_0(3)
         real(wp) :: u_x_p(3), u_y_p(3), u_z_p(3)
         real(wp) :: px0, py0, pz0, px1, py1, pz1
         real(wp) :: q_new(4), norm_q
-        integer :: seed_hmc
         real(wp) :: hmc_cpu_start, hmc_cpu_end, hmc_cpu_time
         type(cudaEvent) :: hmc_start_event, hmc_stop_event
         real(4) :: hmc_gpu_time_ms
         integer :: hmc_istat
-        logical :: accepted
+        logical :: accepted, evaluate_proposal, use_mc_target
+
+        use_mc_target = hmc_mb_velocities .and. long_range .and. yuk_A /= 0.0_dkind
         
         ! Synchronize flat regular coordinate arrays from GPU checkerboard cells
         call Convert_CB_RU()
@@ -767,25 +869,14 @@ contains
             call lmp%scatter_atoms("type", atom_types_lmp)
         end if
 
-        if (pot_int == 2) then
-            call lmp%command("unfix hmc_rigid")
-            call lmp%command("set group all image 0 0 0")
-            call lmp%command("fix hmc_rigid all rigid/nve molecule")
-        end if
-        call lmp%command("reset_timestep 0")
-
         if (long_range .and. yuk_A /= 0.0_dkind) then
             if (temp /= yukawa_coeff_temp) call set_yukawa_coefficients()
         end if
 
-        ! 6. Thermal velocities and initial energy evaluation
-        seed_hmc = seed + istep
-        write(cmd, '(A, F15.7, A, I8, A)') "velocity all create ", temp, " ", seed_hmc, " loop geom"
-        call lmp%command(cmd)
-
-        call lmp%command("run 0")
+        call initialize_hmc_momenta(istep)
         E_initial_pe = lmp%extract_compute("hmc_pe", 0, 0)%r64
-        E_initial = E_initial_pe + lmp%extract_compute("hmc_ke", 0, 0)%r64
+        E_initial_ke = lmp%extract_compute("hmc_ke", 0, 0)%r64
+        E_initial = E_initial_pe + E_initial_ke
 
         if (long_range .and. lr_check) call check_hmc_yukawa(istep, E_initial_pe)
 
@@ -799,94 +890,133 @@ contains
         E_final = E_final_pe + E_final_ke
 
         ! 9. Metropolis criterion & state extraction
+        ! Fixed-step rigid/nve uses symmetric Hamiltonian splitting (velocity
+        ! Verlet and the palindromic NO_SQUISH rotation in FixRigidNH). It is
+        ! reversible and volume preserving in exact arithmetic, as is fix nve.
+        ! The reverse proposal uses flipped momenta, which are discarded here.
+        ! This assumes fixed body geometry, distinct principal moments so
+        ! reinitialization recovers the same axes, and state conversion up to roundoff.
         accepted = .false.
         call random_number(rnd_val)
-        if (.not. (E_final /= E_final .or. E_initial /= E_initial)) then
-            if (exp(-(E_final - E_initial)/temp) > rnd_val) then
-                accepted = .true.
-                call lmp%gather_atoms("x", 3, pos_real)
+        evaluate_proposal = ieee_is_finite(E_final) .and. ieee_is_finite(E_initial)
+        if (evaluate_proposal .and. .not. use_mc_target) then
+            evaluate_proposal = exp(min(0.0_dkind, -(E_final - E_initial)/temp)) > rnd_val
+        end if
 
-                if (pot_int == 2) then ! SSP
-                    idx = 0
-                    do i = 1, natoms
-                        it = itype(i-1)
-                        idx = idx + 1
-                        R(3*(i-1)) = pos_real(3*(idx-1) + 1) / Box(0)
-                        R(3*(i-1)+1) = pos_real(3*(idx-1) + 2) / Box(1)
-                        R(3*(i-1)+2) = pos_real(3*(idx-1) + 3) / Box(2)
-                        R(3*(i-1))   = R(3*(i-1))   - floor(R(3*(i-1)))
-                        R(3*(i-1)+1) = R(3*(i-1)+1) - floor(R(3*(i-1)+1))
-                        R(3*(i-1)+2) = R(3*(i-1)+2) - floor(R(3*(i-1)+2))
-
-                        n_patches = Nrb_sites(it)
-                        if (n_patches > 0) then
-                            px0 = patch(Nrb_sites_max*ndim*it)
-                            py0 = patch(Nrb_sites_max*ndim*it + 1)
-                            pz0 = patch(Nrb_sites_max*ndim*it + 2)
-
-                            px1 = patch(Nrb_sites_max*ndim*it + ndim)
-                            py1 = patch(Nrb_sites_max*ndim*it + ndim + 1)
-                            pz1 = patch(Nrb_sites_max*ndim*it + ndim + 2)
-
-                            u_x_0 = (/ px0, py0, pz0 /)
-                            u_x_0 = u_x_0 / sqrt(dot_product(u_x_0, u_x_0))
-
-                            u_y_0 = (/ px1, py1, pz1 /)
-                            u_y_0 = u_y_0 - dot_product(u_y_0, u_x_0) * u_x_0
-                            u_y_0 = u_y_0 / sqrt(dot_product(u_y_0, u_y_0))
-
-                            u_z_0 = (/ u_x_0(2)*u_y_0(3) - u_x_0(3)*u_y_0(2), &
-                                       u_x_0(3)*u_y_0(1) - u_x_0(1)*u_y_0(3), &
-                                       u_x_0(1)*u_y_0(2) - u_x_0(2)*u_y_0(1) /)
-
-                            u_x_p = (/ pos_real(3*idx + 1) - pos_real(3*(idx-1) + 1), &
-                                       pos_real(3*idx + 2) - pos_real(3*(idx-1) + 2), &
-                                       pos_real(3*idx + 3) - pos_real(3*(idx-1) + 3) /)
-                            u_x_p(1) = u_x_p(1) - Box(0) * anint(u_x_p(1) / Box(0))
-                            u_x_p(2) = u_x_p(2) - Box(1) * anint(u_x_p(2) / Box(1))
-                            u_x_p(3) = u_x_p(3) - Box(2) * anint(u_x_p(3) / Box(2))
-                            u_x_p = u_x_p / sqrt(dot_product(u_x_p, u_x_p))
-
-                            u_y_p = (/ pos_real(3*(idx+1) + 1) - pos_real(3*(idx-1) + 1), &
-                                       pos_real(3*(idx+1) + 2) - pos_real(3*(idx-1) + 2), &
-                                       pos_real(3*(idx+1) + 3) - pos_real(3*(idx-1) + 3) /)
-                            u_y_p(1) = u_y_p(1) - Box(0) * anint(u_y_p(1) / Box(0))
-                            u_y_p(2) = u_y_p(2) - Box(1) * anint(u_y_p(2) / Box(1))
-                            u_y_p(3) = u_y_p(3) - Box(2) * anint(u_y_p(3) / Box(2))
-                            u_y_p = u_y_p - dot_product(u_y_p, u_x_p) * u_x_p
-                            u_y_p = u_y_p / sqrt(dot_product(u_y_p, u_y_p))
-
-                            u_z_p = (/ u_x_p(2)*u_y_p(3) - u_x_p(3)*u_y_p(2), &
-                                       u_x_p(3)*u_y_p(1) - u_x_p(1)*u_y_p(3), &
-                                       u_x_p(1)*u_y_p(2) - u_x_p(2)*u_y_p(1) /)
-
-                            do k = 1, 3
-                                do l = 1, 3
-                                    R_rot(k, l) = u_x_p(k)*u_x_0(l) + u_y_p(k)*u_y_0(l) + u_z_p(k)*u_z_0(l)
-                                end do
-                            end do
-
-                            call matrix_to_quaternion(R_rot, q_new)
-                            q(4*(i-1))   = q_new(1)
-                            q(4*(i-1)+1) = q_new(2)
-                            q(4*(i-1)+2) = q_new(3)
-                            q(4*(i-1)+3) = q_new(4)
-
-                            idx = idx + n_patches
-                        end if
-                    end do
-                else ! TABLE
-                    do i = 1, natoms
-                        R(3*(i-1))   = pos_real(3*(i-1) + 1) / Box(0)
-                        R(3*(i-1)+1) = pos_real(3*(i-1) + 2) / Box(1)
-                        R(3*(i-1)+2) = pos_real(3*(i-1) + 3) / Box(2)
-                        R(3*(i-1))   = R(3*(i-1))   - floor(R(3*(i-1)))
-                        R(3*(i-1)+1) = R(3*(i-1)+1) - floor(R(3*(i-1)+1))
-                        R(3*(i-1)+2) = R(3*(i-1)+2) - floor(R(3*(i-1)+2))
-                    end do
-                end if
-                call repopulate_checkerboard_cells()
+        if (evaluate_proposal) then
+            if (use_mc_target) then
+                ! LAMMPS generates the reversible proposal. The endpoint PE
+                ! must be the same U_short + U_long used by the corrected MC
+                ! sweeps, even when the LAMMPS PE differs on the same state.
+                short_energy_saved = En_tot
+                sphere_saved = Sphere_Cell
+                list_saved = List_Cell
+                nat_saved = Nat_Cell
                 call CB_system_energy_GPU(1)
+                call lr_energy_gpu(r, itype, box, temp, long_energy)
+                E_initial = En_tot + long_energy + E_initial_ke
+            end if
+
+            call lmp%gather_atoms("x", 3, pos_real)
+
+            if (pot_int == 2) then ! SSP
+                idx = 0
+                do i = 1, natoms
+                    it = itype(i-1)
+                    idx = idx + 1
+                    R(3*(i-1)) = pos_real(3*(idx-1) + 1) / Box(0)
+                    R(3*(i-1)+1) = pos_real(3*(idx-1) + 2) / Box(1)
+                    R(3*(i-1)+2) = pos_real(3*(idx-1) + 3) / Box(2)
+                    R(3*(i-1))   = R(3*(i-1))   - floor(R(3*(i-1)))
+                    R(3*(i-1)+1) = R(3*(i-1)+1) - floor(R(3*(i-1)+1))
+                    R(3*(i-1)+2) = R(3*(i-1)+2) - floor(R(3*(i-1)+2))
+
+                    n_patches = Nrb_sites(it)
+                    if (n_patches > 0) then
+                        px0 = patch(Nrb_sites_max*ndim*it)
+                        py0 = patch(Nrb_sites_max*ndim*it + 1)
+                        pz0 = patch(Nrb_sites_max*ndim*it + 2)
+
+                        px1 = patch(Nrb_sites_max*ndim*it + ndim)
+                        py1 = patch(Nrb_sites_max*ndim*it + ndim + 1)
+                        pz1 = patch(Nrb_sites_max*ndim*it + ndim + 2)
+
+                        u_x_0 = (/ px0, py0, pz0 /)
+                        u_x_0 = u_x_0 / sqrt(dot_product(u_x_0, u_x_0))
+
+                        u_y_0 = (/ px1, py1, pz1 /)
+                        u_y_0 = u_y_0 - dot_product(u_y_0, u_x_0) * u_x_0
+                        u_y_0 = u_y_0 / sqrt(dot_product(u_y_0, u_y_0))
+
+                        u_z_0 = (/ u_x_0(2)*u_y_0(3) - u_x_0(3)*u_y_0(2), &
+                                   u_x_0(3)*u_y_0(1) - u_x_0(1)*u_y_0(3), &
+                                   u_x_0(1)*u_y_0(2) - u_x_0(2)*u_y_0(1) /)
+
+                        u_x_p = (/ pos_real(3*idx + 1) - pos_real(3*(idx-1) + 1), &
+                                   pos_real(3*idx + 2) - pos_real(3*(idx-1) + 2), &
+                                   pos_real(3*idx + 3) - pos_real(3*(idx-1) + 3) /)
+                        u_x_p(1) = u_x_p(1) - Box(0) * anint(u_x_p(1) / Box(0))
+                        u_x_p(2) = u_x_p(2) - Box(1) * anint(u_x_p(2) / Box(1))
+                        u_x_p(3) = u_x_p(3) - Box(2) * anint(u_x_p(3) / Box(2))
+                        u_x_p = u_x_p / sqrt(dot_product(u_x_p, u_x_p))
+
+                        u_y_p = (/ pos_real(3*(idx+1) + 1) - pos_real(3*(idx-1) + 1), &
+                                   pos_real(3*(idx+1) + 2) - pos_real(3*(idx-1) + 2), &
+                                   pos_real(3*(idx+1) + 3) - pos_real(3*(idx-1) + 3) /)
+                        u_y_p(1) = u_y_p(1) - Box(0) * anint(u_y_p(1) / Box(0))
+                        u_y_p(2) = u_y_p(2) - Box(1) * anint(u_y_p(2) / Box(1))
+                        u_y_p(3) = u_y_p(3) - Box(2) * anint(u_y_p(3) / Box(2))
+                        u_y_p = u_y_p - dot_product(u_y_p, u_x_p) * u_x_p
+                        u_y_p = u_y_p / sqrt(dot_product(u_y_p, u_y_p))
+
+                        u_z_p = (/ u_x_p(2)*u_y_p(3) - u_x_p(3)*u_y_p(2), &
+                                   u_x_p(3)*u_y_p(1) - u_x_p(1)*u_y_p(3), &
+                                   u_x_p(1)*u_y_p(2) - u_x_p(2)*u_y_p(1) /)
+
+                        do k = 1, 3
+                            do l = 1, 3
+                                R_rot(k, l) = u_x_p(k)*u_x_0(l) + u_y_p(k)*u_y_0(l) + u_z_p(k)*u_z_0(l)
+                            end do
+                        end do
+
+                        call matrix_to_quaternion(R_rot, q_new)
+                        q(4*(i-1))   = q_new(1)
+                        q(4*(i-1)+1) = q_new(2)
+                        q(4*(i-1)+2) = q_new(3)
+                        q(4*(i-1)+3) = q_new(4)
+
+                        idx = idx + n_patches
+                    end if
+                end do
+            else ! TABLE
+                do i = 1, natoms
+                    R(3*(i-1))   = pos_real(3*(i-1) + 1) / Box(0)
+                    R(3*(i-1)+1) = pos_real(3*(i-1) + 2) / Box(1)
+                    R(3*(i-1)+2) = pos_real(3*(i-1) + 3) / Box(2)
+                    R(3*(i-1))   = R(3*(i-1))   - floor(R(3*(i-1)))
+                    R(3*(i-1)+1) = R(3*(i-1)+1) - floor(R(3*(i-1)+1))
+                    R(3*(i-1)+2) = R(3*(i-1)+2) - floor(R(3*(i-1)+2))
+                end do
+            end if
+            call repopulate_checkerboard_cells()
+            call CB_system_energy_GPU(1)
+            accepted = .true.
+            if (use_mc_target) then
+                call Convert_CB_RU()
+                call lr_energy_gpu(r, itype, box, temp, long_energy)
+                E_final = En_tot + long_energy + E_final_ke
+                accepted = .false.
+                if (ieee_is_finite(E_initial) .and. ieee_is_finite(E_final)) then
+                    accepted = exp(min(0.0_dkind, -(E_final - E_initial)/temp)) > rnd_val
+                end if
+                if (.not. accepted) then
+                    Sphere_Cell = sphere_saved
+                    List_Cell = list_saved
+                    Nat_Cell = nat_saved
+                    call CB_system_energy_GPU(1)
+                    En_tot = short_energy_saved
+                    call Convert_CB_RU()
+                end if
             end if
         end if
 

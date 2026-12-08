@@ -675,6 +675,7 @@ paper.
 \texttt{timestep} & Real & 0.0025 & MD integration timestep for HMC trajectory segments ($\Delta t$). \\
 \texttt{Nmd} & Integer & 50 & Number of microcanonical MD steps executed per HMC trajectory segment. \\
 \texttt{hmc\_freq} & Integer & 10 & Cadence (in MC sweeps) between successive HMC trajectory proposals. \\
+\texttt{hmc\_mb\_velocities} & Logical & \texttt{.true.} & Draw Maxwell-Boltzmann momenta at each HMC step (exact); \texttt{.false.} restores the legacy fixed-kinetic-energy draw. \\
 \texttt{neigh\_skin} & Real & 0.3 & Neighbor list skin distance in LAMMPS distance units. \\
 \texttt{thermo\_freq}& Integer & 0 & Frequency of internal LAMMPS thermodynamic logging (0 = disabled). \\
 \texttt{use\_gpu} & Logical & \texttt{.true.} & Accelerate LAMMPS pair evaluation via the GPU package (\texttt{-pk gpu 1}). \\
@@ -1155,9 +1156,27 @@ canonical MC sweeps with microcanonical ($NVE$) Molecular Dynamics
 \cite{thompson2022lammps}.
 
 Explicitly, here we start from an initial configuration  $\mathbf{Q}_0$,
-with particle velocities momenta $\mathbf{P}_0$ sampled
-from 
-the Maxwell-Boltzmann distribution at temperature $T$. A
+with momenta $\mathbf{P}_0$ drawn afresh at every HMC step from
+the Maxwell-Boltzmann distribution at temperature $T$: each Cartesian
+velocity component of each LAMMPS site is an independent Gaussian variate of
+variance $k_BT/m_i$, generated on the host from a dedicated random stream
+(the stream of the MC sweeps is saved and restored) and injected into LAMMPS
+through the library interface. The draw is \emph{not} rescaled to a fixed
+kinetic energy, which would make the kinetic-energy term of the acceptance
+rule below inconsistent with the momentum distribution. For rigid bodies
+(SSP model), LAMMPS derives the centre-of-mass velocity and the angular
+momentum of each body from the site velocities when the rigid-body fix is
+initialised, and Gaussian site velocities yield body momenta with the correct
+distribution (translational variance $k_BT/M$ and angular-momentum covariance
+$k_BT\,\mathbf{I}$, with $\mathbf{I}$ the inertia tensor). The fix is recreated
+at every step, and the patch masses of a body are given a fixed asymmetric
+sequence, with the same total mass, so that the principal axes of the
+tetrahedral bodies, which would otherwise be degenerate, are recovered
+identically in the forward and reversed trajectories; this changes the
+dynamics (not the sampled distribution, because the momenta are drawn with the
+same masses). The previous draw (\texttt{velocity create}, fixed kinetic
+energy) is kept as \texttt{hmc\_mb\_velocities = .false.} for reproducing
+earlier runs. A
 microcanonical MD trajectory of $N_{\text{md}}$ timesteps is
 integrated via the velocity Verlet algorithm with
 rigid-body quaternion dynamics (\texttt{fix rigid/nve molecule}). The final state $(\mathbf{Q}_\tau, \mathbf{P}_\tau)$
@@ -1171,7 +1190,19 @@ where  $\mathcal{H}(\mathbf{Q}, \mathbf{P}) = U(\mathbf{Q}) + \sum_i
 is the total classical Hamiltonian for
 which the equations of motion have been integrated. If
 rejected, the trial trajectory is discarded and the system reverts to
-configuration  $\mathbf{Q}_0$.
+configuration  $\mathbf{Q}_0$. With Maxwell-Boltzmann momenta and a
+reversible, volume-preserving integrator (velocity Verlet for translation and
+the palindromic NO\_SQUISH rotation for rigid bodies, fixed time step, no
+thermostat in the segment), a single HMC step leaves $e^{-\beta U}$ invariant.
+A \emph{hybrid} scheme that alternates it with MC sweeps is exact only if
+the sweeps leave the same distribution invariant; when a long-range term is
+present, this requires the nested scheme of
+Section~\ref{sec:algo_longrange}. When the Yukawa term is active, the
+endpoint potential energies in the acceptance rule are taken from the same
+routines as the corrected sweeps (short-range plus Yukawa energy of the MC
+engine), and LAMMPS only generates the proposal; a small difference between
+the LAMMPS and MC energies ($1.7\times10^{-7}$ relative in our test) then only
+lowers the acceptance slightly and does not bias the sampling.
 
 \paragraph{Analytical vs.\ Tabulated Forces in LAMMPS}
 A crucial technical consideration when interfacing Monte Carlo with
@@ -1209,14 +1240,14 @@ analytically or via numerical interpolation tables:
       leave a smooth, long-range tail out of the checkerboard engine,
       which would otherwise require large cells
       $L_{c,\alpha} \ge r_{\text{cut}}$ and inhibit MC concurrency.
-      Note, however, that the HMC acceptance only judges its own MD
-      trajectory. If the MC sweeps use $U_{\text{short}}$ while the MD
-      stage uses $U_{\text{short}}+U_{\text{long}}$, the two kernels leave
-      different distributions invariant, and their composition samples
-      neither. The sampling is then biased toward $U_{\text{short}}$, by an
+      Note, however, that if the MC sweeps use only $U_{\text{short}}$ while
+      the MD stage uses $U_{\text{short}}+U_{\text{long}}$, the two kernels
+      leave different distributions invariant, and their composition samples
+      neither: the sampling is biased toward $U_{\text{short}}$, by an
       amount that decreases, but does not vanish, when the MD segment is
-      lengthened. The exact way of splitting the potential is the nested
-      scheme of Section~\ref{sec:algo_longrange}.
+      lengthened. The sweeps must therefore be corrected by the nested scheme
+      of Section~\ref{sec:algo_longrange}, which restores $e^{-\beta H}$ as
+      the common invariant distribution.
 \end{itemize} 
 
 \paragraph{Elimination of Disk and Task Forking Overheads}
@@ -1297,10 +1328,12 @@ Eq.~\eqref{eq:lr_acc} decreases with the variance of $\beta\Delta U_{\text{long}
 over a block, which grows with its length and with $N$. An optional
 \texttt{measure} mode accepts every block and records
 $\beta\Delta U_{\text{long}}$, so that the block size can be chosen before
-production. Once the sweeps sample $e^{-\beta U}$, the HMC step of
+production. Once the sweeps sample $e^{-\beta H}$, the HMC step of
 Section~\ref{sec:algo_hmc}, run with the full Hamiltonian (the Yukawa term is
-added to the LAMMPS pair style as a \texttt{hybrid/overlay} component), is a
-valid collective move.
+added to the LAMMPS pair style as a \texttt{hybrid/overlay} component) and
+Maxwell-Boltzmann momenta, is an exact collective move, and the composition
+of the two kernels is exact. The trajectory length of the HMC step then only
+affects efficiency.
 
 \subsection{Virial Pressure Formulation Across Interaction Models}
 \label{sec:algo_virial}
@@ -1753,9 +1786,31 @@ LAMMPS on the same configuration agree to $4\times10^{-13}$, and the HMC step
 with the full Hamiltonian runs with finite energies.
 
 The checks above do not include AVBMC or swap moves inside the nested blocks.
-The existing HMC step starts from velocities of fixed kinetic energy, not
-from a Maxwell--Boltzmann draw. The nested sampling does not depend on it, but
-the HMC step is then not a strictly exact collective move for $U_{\text{long}}\neq0$.
+
+\paragraph{Exactness of the HMC step.}
+The HMC step draws Maxwell--Boltzmann site velocities and accepts with the
+full Hamiltonian. Three checks are included in
+\texttt{test\_cases/hmc\_exact}. (i) A 64-body fixture draws 2048 sets of
+momenta with the production refresh: after LAMMPS re-initialises the rigid
+bodies, the mean kinetic energy per degree of freedom is $0.0767$ (expected
+$0.0770$) and its variance $4.38$ (expected $4.55$), both within five
+sampling errors, whereas the legacy fixed-kinetic-energy draw gives a
+variance of $2.28$ after the rigid-body projection. A 12-step trajectory
+integrated forwards and backwards returns the site positions to
+$3.6\times10^{-15}$, so the proposal is reversible. (ii) With
+\texttt{lammps = .false.} the new code reproduces the energy, trajectory and
+restart files of the previous version byte for byte, with and without the
+Yukawa term. (iii) An ensemble of 256 SSP bodies at $T=0.18$, with the
+Yukawa parameters of the campaign ($24$ independent seeds per arm, $7200$
+sweeps, $1200$ of them burn-in), compares nested MC alone with nested MC plus
+the exact HMC step. The two arms agree: the potential energy per body differs
+by $1.4$ combined standard errors and the largest DBSCAN cluster by $0.8$
+($12.4\pm1.8$ against $14.2\pm1.4$). The legacy draw differs from MC alone by
+$2.1$ and $1.3$ standard errors, so this test has little power to detect the
+bias of the legacy step at this system size; the evidence for exactness rests
+mainly on checks (i) and (ii) and on the construction of the move. The
+ensemble shows that the exact HMC step leaves the distribution sampled by
+option C unchanged within the precision attained.
 
 \section{Performance Benchmarks and Discussion}
 \label{sec:benchmarks}

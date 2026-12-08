@@ -354,6 +354,7 @@ Internal LAMMPS molecular dynamics parameters can be optionally configured via t
   timestep          = 0.001,      ! Integration timestep for MD trajectory segments (alias: tstep_hmc, default: 0.0025)
   Nmd               = 50,         ! Number of MD steps executed per HMC trajectory (alias: Nmd_hmc, default: 50)
   hmc_freq          = 10,         ! Cadence (in MC sweeps) of HMC trial moves (alias: Nmc_hmc, default: 10)
+  hmc_mb_velocities = .true.,     ! Maxwell–Boltzmann velocities (.false. restores legacy HMC)
   neigh_skin        = 0.3,        ! LAMMPS neighbor list skin distance in real units (default: 0.3)
   thermo_freq       = 0,          ! Frequency of LAMMPS internal thermodynamic logging (0 = disabled, default: 0)
   use_gpu           = .true.,     ! Accelerate LAMMPS MD via GPU package (-pk gpu 1) (.true. / .false., default: .true.)
@@ -363,6 +364,16 @@ Internal LAMMPS molecular dynamics parameters can be optionally configured via t
 /
 ```
 All parameters are optional and have hard-coded defaults. In restart checkpoints (`input-restart.nml`), the active `&Lammps_Params` block is automatically preserved alongside `lammps = T` in `&Control_Params`.
+
+`hmc_mb_velocities` draws each atom velocity component with variance
+`temp/mass`, without momentum removal or rescaling. For SSP, the first
+`run 0` projects these draws onto rigid-body translation and rotation before
+the wrapper reads the kinetic energy. A fixed sequence of patch masses
+between 0.016 and 0.024 separates the tetrahedral principal moments for
+reversible rigid NVE proposals. The mean patch mass is 0.02 and the core
+mass is 1. The masses enter only the kinetic energy. Set
+`hmc_mb_velocities = .false.` for the original masses, rescaled
+`velocity create` draw, and LAMMPS endpoint energy test.
 
 ### Exact Long-Range Corrector (`&LongRange_Params`)
 
@@ -375,7 +386,7 @@ $U = k_BT\,\hat{A}\,[e^{-\kappa r}/r - e^{-\kappa R_c}/R_c]$ for $r<R_c$. NpT is
   lr_mode      = 'correct',  ! 'correct' or 'measure' (accept every block, log beta*dU)
   n_block      = 1,          ! block length in MC iterations (sweeps)
   lr_subsweeps = 0,          ! if 1,2,4,8: block = this many checkerboard sub-sweeps (overrides n_block)
-  yuk_A        = 2.1295,     ! amplitude A = U/kT (0 reproduces the legacy trajectory exactly)
+  yuk_A        = 2.1295,     ! amplitude A = U/kT (0 disables the Yukawa term)
   yuk_kappa    = 0.05612,    ! inverse screening length
   yuk_rc       = 6.0,        ! cutoff, must be <= min(Box)/2
   yuk_types    = 0,          ! zero-based species whose centres interact (default: all)
@@ -383,9 +394,17 @@ $U = k_BT\,\hat{A}\,[e^{-\kappa r}/r - e^{-\kappa R_c}/R_c]$ for $r<R_c$. NpT is
 /
 ```
 
-With `lammps = .true.` (SSP model) the Yukawa term is added to the LAMMPS pair style (`hybrid/overlay`), so the HMC step samples the full Hamiltonian. Use `lr_mode = 'measure'` first to choose the block size: it reports the mean/variance of $\beta\Delta U_\text{long}$ per block. The acceptance falls quickly with block length (for $N=2400$ SSP at $T^*=0.15$ the uphill-block acceptance is 0.28 for one sub-sweep and 0.11 for a full sweep), so sub-sweep blocks are usually needed. The periodic output prints the block statistics and `LR sample` lines with total energy, Yukawa energy per particle and total virial pressure. Validation inputs, results and the reversibility discussion are in [`test_cases/longrange_option_c/`](test_cases/longrange_option_c/README.md).
+For SSP with `lammps = .true.`, the shifted Yukawa is overlaid on the LAMMPS
+proposal forces. With the default `hmc_mb_velocities = .true.`, HMC accepts
+using the change in `U_short + U_long + KE`. The two potential terms come from
+the same MC energy routines used by Option C, and the kinetic energy comes
+from LAMMPS. At fixed temperature, the two moves preserve the same
+configurational distribution when the MD map is reversible and
+volume preserving, up to floating-point and coordinate conversion error.
 
-> **Caveat:** the existing HMC step draws velocities with fixed kinetic energy (`velocity create`), not from a Maxwell–Boltzmann distribution, so for $U_\text{long}\neq0$ the HMC move is not strictly exact. The nested MC sampling does not depend on it.
+Use `lr_mode = 'measure'` first to choose the block size: it reports the mean/variance of $\beta\Delta U_\text{long}$ per block. The acceptance falls quickly with block length (for $N=2400$ SSP at $T^*=0.15$ the uphill-block acceptance is 0.28 for one sub-sweep and 0.11 for a full sweep), so sub-sweep blocks are usually needed. The periodic output prints the block statistics and `LR sample` lines with total energy, Yukawa energy per particle and total virial pressure. Validation inputs, results and the reversibility discussion are in [`test_cases/longrange_option_c/`](test_cases/longrange_option_c/README.md).
+
+The HMC momentum, energy, and ensemble checks are described in `test_cases/hmc_exact/README.md`.
 
 ### Thermodynamic Parameters
 - `temp0`, `temp1` - Initial and final temperatures (Kelvin)

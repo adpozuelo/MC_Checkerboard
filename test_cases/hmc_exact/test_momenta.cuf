@@ -1,0 +1,153 @@
+! CPU-only check of the production rigid-body refresh and the SSP energies.
+program test_momenta
+    use set_precision
+    use configuration, only: box, h, natoms, r, q, itype
+    use potential
+    use properties, only: en_tot
+    use tools, only: System_energy
+    use rundata
+    use lammps_hmc_wrapper, only: lmp, pos_real, setup_lammps_system, initialize_hmc_momenta, close_hmc_lammps
+    implicit none
+
+    integer, parameter :: bodies = 64, dof = 6*bodies, draws = 2048
+    real(wp), parameter :: s = 0.57735027_wp
+    real(wp), parameter :: tetra(12) = [s,s,s,s,-s,-s,-s,s,-s,-s,-s,s]
+    real(dkind), target :: initial_x(15*bodies)
+    real(dkind), allocatable, target :: returned_x(:), reversed_v(:)
+    real(dkind) :: mb_ke(draws), legacy_ke(draws), raw_ke(draws)
+    real(dkind) :: mean_ke, variance_ke, expected_mean, expected_variance, lmp_pe, difference, relative
+    real(dkind) :: next_rng, control_rng, return_error
+    integer :: i, j, nseed
+    integer, allocatable :: rng_state(:)
+    logical :: overlap
+    character(len=96) :: cmd
+
+    pot_int = 2
+    model = 'SSP'
+    istep_fin = 1
+    seed = 82711
+    lammps_gpu = .false.
+    tstep_hmc = 0.001_wp
+    temp = 0.154_wp
+    box = 16.0_wp
+    h = [box(0),0.0_wp,0.0_wp,0.0_wp,box(1),0.0_wp,0.0_wp,0.0_wp,box(2)]
+    Npart_types = 2
+    Nrb_sites_max = 4
+    Rc_factor = 2.0_wp
+    Rcp_factor = 0.3_wp
+    sigp_factor = 0.1_wp
+    epsp_factor = 0.2_wp
+    patch_radial_factor = 0.5_wp
+    allocate(Nrb_sites(0:1), sigma_LJ(0:3), epsilon_LJ(0:3), patch(0:23), Vpot_Matrix(0:63))
+    allocate(rangeP(0:3), xop(0:3), VL0(0:3))
+    Nrb_sites = 4
+    sigma_LJ = 1.0_wp
+    epsilon_LJ = 1.0_wp
+    rangeP = 2.5_wp
+    xop = 0.0_wp
+    VL0 = -epsp_factor
+    patch = [tetra,-tetra]
+    Vpot_Matrix = 0.0_wp
+    do i = 0, 7
+        do j = 0, 7
+            if (i/4 /= j/4) Vpot_Matrix(8*i+j) = 1.0_wp
+        end do
+    end do
+
+    natoms = bodies
+    allocate(r(0:3*bodies-1), q(0:4*bodies-1), itype(0:bodies-1))
+    q = 0.0_wp
+    do i = 0, bodies-1
+        r(3*i:3*i+2) = (real([mod(i,4),mod(i/4,4),i/16],wp)+0.5_wp)/4.0_wp
+        q(4*i) = 1.0_wp
+        itype(i) = mod(i,2)
+    end do
+    ! Put one unlike pair inside both the core tail and patch well.
+    r(3:5) = r(0:2) + 1.125_wp*s/box
+
+    call setup_lammps_system()
+    call lmp%command("echo none")
+    call lmp%command("log none")
+    initial_x = pos_real
+    call lmp%scatter_atoms("x", initial_x)
+    call initialize_hmc_momenta(1)
+    lmp_pe = lmp%extract_compute("hmc_pe", 0, 0)%r64
+    call System_energy(overlap)
+    if (overlap .or. abs(en_tot) < 0.1_dkind) error stop 'invalid SSP energy fixture'
+    difference = lmp_pe-en_tot
+    relative = abs(difference)/max(abs(lmp_pe),abs(en_tot))
+    write(*,'(4(A,ES24.15))') ' SSP short PE LAMMPS=', lmp_pe, ' MC=', en_tot, &
+        ' difference=', difference, ' relative=', relative
+    if (relative > 1.0e-8_dkind) write(*,'(A)') ' WARNING: SSP short PE differs by more than 1e-8 relative'
+
+    call random_seed(size=nseed)
+    allocate(rng_state(nseed))
+    call random_seed(get=rng_state)
+    call random_number(control_rng)
+    call random_seed(put=rng_state)
+    do i = 1, draws
+        call lmp%scatter_atoms("x", initial_x)
+        call initialize_hmc_momenta(i)
+        mb_ke(i) = lmp%extract_compute("hmc_ke", 0, 0)%r64
+    end do
+    call random_number(next_rng)
+    if (next_rng /= control_rng) error stop 'momentum refresh perturbed the host MC RNG'
+
+    call lmp%scatter_atoms("x", initial_x)
+    call initialize_hmc_momenta(1)
+    if (lmp%extract_compute("hmc_ke", 0, 0)%r64 /= mb_ke(1)) error stop 'nonreproducible HMC refresh'
+
+    ! Run the same proposal backward after a momentum flip.
+    call lmp%command("run 12")
+    call lmp%gather_atoms("v", 3, reversed_v)
+    reversed_v = -reversed_v
+    call lmp%scatter_atoms("v", reversed_v)
+    call lmp%command("unfix hmc_rigid")
+    call lmp%command("fix hmc_rigid all rigid/nve molecule reinit no")
+    call lmp%command("run 12")
+    call lmp%gather_atoms("x", 3, returned_x)
+    return_error = maxval(abs(returned_x-initial_x))
+    write(*,'(A,ES15.7)') ' Rigid NVE round-trip maximum site displacement=', return_error
+    if (return_error > 1.0e-10_dkind) error stop 'rigid NVE failed momentum-flip round trip'
+
+    hmc_mb_velocities = .false.
+    call setup_lammps_system()
+    call lmp%command("echo none")
+    call lmp%command("log none")
+    do i = 1, draws
+        call lmp%scatter_atoms("x", initial_x)
+        call initialize_hmc_momenta(i)
+        legacy_ke(i) = lmp%extract_compute("hmc_ke", 0, 0)%r64
+    end do
+
+    ! Remove the rigid fix to observe the fixed KE of the unprojected legacy draw.
+    call lmp%command("unfix hmc_rigid")
+    do i = 1, draws
+        write(cmd,'(A,F15.7,A,I8,A)') 'velocity all create ',temp,' ',seed+i,' loop geom'
+        call lmp%command(cmd)
+        call lmp%command("run 0")
+        raw_ke(i) = lmp%extract_compute("hmc_ke", 0, 0)%r64
+    end do
+
+    expected_mean = dof*real(temp,dkind)/2.0_dkind
+    expected_variance = dof*real(temp,dkind)**2/2.0_dkind
+    mean_ke = sum(mb_ke)/draws
+    variance_ke = variance(mb_ke)
+    write(*,'(A,F12.8,A,F12.8)') ' MB mean KE/DOF=', mean_ke/dof, ' expected=', expected_mean/dof
+    write(*,'(A,F12.8,A,F12.8)') ' MB variance=', variance_ke, ' expected=', expected_variance
+    write(*,'(2(A,ES15.7))') ' Legacy variance after projection=', variance(legacy_ke), &
+        ' before projection=', variance(raw_ke)
+
+    if (abs(mean_ke-expected_mean) > 5.0_dkind*sqrt(expected_variance/draws)) error stop 'MB KE mean'
+    if (abs(variance_ke/expected_variance-1.0_dkind) > &
+        5.0_dkind*sqrt((2.0_dkind+12.0_dkind/dof)/(draws-1))) error stop 'MB KE variance'
+    if (variance(raw_ke) > 1.0e-20_dkind) error stop 'legacy unprojected KE varies'
+    call close_hmc_lammps()
+contains
+    function variance(samples)
+        real(dkind), intent(in) :: samples(:)
+        real(dkind) :: variance, average
+        average = sum(samples)/size(samples)
+        variance = sum((samples-average)**2)/(size(samples)-1)
+    end function variance
+end program test_momenta

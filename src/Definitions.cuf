@@ -87,6 +87,7 @@ MODULE rundata
     Real(wp) :: tstep_hmc = 0.0025_wp                   ! HMC timestep parameter
     Real(wp) :: lammps_skin = 0.3_wp                    ! LAMMPS neighbor skin distance
     Integer :: lammps_thermo = 0                        ! LAMMPS thermo output reporting cadence (0 = disabled)
+    Logical :: hmc_mb_velocities = .true.              ! Maxwell-Boltzmann momentum refresh for HMC
     Logical :: lammps_gpu = .true.                      ! LAMMPS GPU acceleration package flag
     Integer :: lammps_gpuid = -1                        ! LAMMPS GPU device ID (-1 = auto/same as devNum)
     Integer :: ntrans, ntrans_ac, nrot, nrot_ac         ! Translation and rotation move counters

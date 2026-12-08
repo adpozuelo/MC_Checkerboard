@@ -86,6 +86,7 @@ Subroutine Write_Input_File(istep)
       write(21,*) "  timestep = ", tstep_hmc, ","
       write(21,*) "  Nmd = ", Nmd_hmc, ","
       write(21,*) "  hmc_freq = ", Nmc_hmc, ","
+      write(21,*) "  hmc_mb_velocities = ", hmc_mb_velocities, ","
       write(21,*) "  table_lammps = ", table_lammps, ","
       if (len_trim(table_file_lammps) > 0) write(21,*) "  table_file_lammps = '", trim(table_file_lammps), "',"
       write(21,*) "  neigh_skin = ", lammps_skin, ","
@@ -302,7 +303,7 @@ Subroutine Read_Input_Data
 
    Namelist /Lammps_Params/ lammps, timestep, tstep_hmc, Nmd, Nmd_hmc, hmc_freq, Nmc_hmc, &
                             table_lammps, table_file_lammps, neigh_skin, &
-                            thermo_freq, use_gpu, gpu_id
+                            thermo_freq, use_gpu, gpu_id, hmc_mb_velocities
 
    traj_format = 'netcdf'; data_file = 'data.atoms'
    imovie = .false.; displ_update = .false.; npt = .false.; Nvolf = 1; swap_moves = .false.; Nswap = 1; Nswapf = 1
@@ -312,6 +313,7 @@ Subroutine Read_Input_Data
    n_avbmc = 10; ncluster_init = 500; cluster_threshold = 0; bound_min_neighbors = 1
    border_criterion = 'asymmetry'; energy_threshold = -2.0_wp; energy_border_ratio = 0.5_wp; use_energy_ratio = .false.
    lammps = .false.
+   hmc_mb_velocities = .true.
    timestep = -1.0_wp; tstep_hmc = 0.0025_wp
    Nmd = -1; Nmd_hmc = 50
    hmc_freq = -1; Nmc_hmc = 0
@@ -510,6 +512,7 @@ Subroutine Read_Input_Data
       write(*,'(A)') c_green // '  -> Hybrid LAMMPS Moves:     ENABLED' // c_reset
       write(*,'(A,A)')          '     - Potential Model:       ', trim(model)
       write(*,'(A,I6)')         '     - HMC Move Frequency:    ', Nmc_hmc
+      write(*,'(A,L1)')         '     - hmc_mb_velocities:      ', hmc_mb_velocities
       write(*,'(A,I6)')         '     - MD Trajectory Length:  ', Nmd_hmc
       write(*,'(A,F10.5)')      '     - MD Timestep:           ', tstep_hmc
       write(*,'(A,F10.4)')      '     - Neighbor Skin:         ', lammps_skin

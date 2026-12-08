@@ -87,15 +87,15 @@ existing short-range calculations.
 - Changing displacements or swap cadence is confined to equilibration for
   nonzero amplitude. The zero-amplitude control follows the legacy move,
   adaptation, and RNG schedule even when `lr_subsweeps` is positive.
-- The reversibility argument assumes the existing short-range kernels are
-  reversible in real arithmetic. It also assumes the HMC short potential
-  matches the MC short potential for the chosen input. The existing HMC
-  velocity initialization uses LAMMPS `velocity create ... loop geom`,
-  which seeds from coordinates and rescales velocities to a fixed
-  temperature. The overlay and `lr_check` verify the potential contribution
-  and leave that momentum proposal in place. The existing HMC move therefore
-  has a separate canonical-sampling concern. The nested MC test can be run
-  with HMC disabled.
+- The reversibility argument assumes reversible short-range kernels and fixed
+  temperature. The default SSP HMC move draws Maxwell–Boltzmann momenta and
+  uses the same MC potential energy at both Metropolis endpoints. LAMMPS
+  integrates the analytic or tabulated SSP forces with the shifted Yukawa
+  overlay and supplies the rigid-body kinetic energy. The HMC argument assumes
+  fixed rigid geometry and reversibility up to floating-point roundoff.
+- `hmc_mb_velocities = .false.` restores the legacy HMC move for comparison.
+  See the [HMC validation suite](../hmc_exact/README.md) for momentum and
+  short-range energy diagnostics and an Option C ensemble comparison.
 
 ## Validation commands
 

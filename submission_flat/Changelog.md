@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Hybrid Monte Carlo
+
+- Refresh HMC velocities from the Maxwell–Boltzmann distribution by default.
+  Distinct SSP patch masses give tetrahedral bodies a reproducible principal
+  frame for the rigid NVE proposal while preserving total body mass.
+  Set `hmc_mb_velocities = .false.` in `&Lammps_Params` to reproduce legacy HMC.
+- With nonzero Yukawa, use the MC short-range plus shifted Yukawa energy at
+  both Metropolis endpoints and the LAMMPS kinetic energy. The LAMMPS
+  analytic and tabulated potentials still generate the MD proposal.
+- Add a CPU rigid-body momentum and SSP energy check, and CUDA ensemble
+  and byte-for-byte regression cases.
+
 ### Option C long-range corrector
 
 - Add optional NVT short-range MC blocks with a shifted Yukawa Metropolis
