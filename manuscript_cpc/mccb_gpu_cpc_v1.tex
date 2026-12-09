@@ -709,7 +709,7 @@ paper.
 
 \begin{figure*}[tbp]
 \centering
-\includegraphics[width=\textwidth]{consistency_all.pdf}
+\includegraphics[width=\textwidth]{figures/consistency_all.pdf}
 \caption{\textbf{Thermodynamic Consistency Benchmarks across $NpT$ and
     $NVT$ Ensembles for $N = 7{,}695$ Particles}: Time evolution of
   reduced density $\rho^*(t)$ (top row) and molecular virial pressure
@@ -1849,7 +1849,7 @@ normalized GPU runtime $t_{\text{norm}} = t_{\text{raw}} /
 
 \begin{figure}[tbp]
 \centering
-\includegraphics[width=\columnwidth]{scaling_benchmark.pdf}
+\includegraphics[width=\columnwidth]{figures/scaling_benchmark.pdf}
 \caption{\textbf{gpMC (CPU) vs. MCCB-gpu (GPU) Performance Scaling across $NVT$ and $NpT$ Ensembles}: (a) Wallclock execution times for 100 sweeps on Intel Xeon Gold 6548Y+ vs. NVIDIA RTX PRO 4500. (b) Effective throughput speedup factor $S_{\text{eff}}$ accounting for moves per particle, reaching $61.4\times$ in $NVT$ and $68.8\times$ in $NpT$.}
 \label{fig:scaling_bench}
 \end{figure}
@@ -1927,7 +1927,7 @@ linear $\mathcal{O}(N)$ scaling, executing 100 sweeps for $3.94 \times
 
 \begin{figure*}[!t]
 \centering
-\includegraphics[width=0.96\textwidth]{hmc_overhead_benchmark_comparison.pdf}
+\includegraphics[width=0.96\textwidth]{figures/hmc_overhead_benchmark_comparison.pdf}
 \caption{\textbf{Profiling of In-Memory HMC Coupling with LAMMPS on
     NVIDIA RTX PRO 4500}: (a) Latency breakdown showing the
   $287\times$ speedup of direct in-memory C-API coordinate transfer

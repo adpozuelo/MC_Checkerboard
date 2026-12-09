@@ -143,7 +143,6 @@ test_cases/sb_avbmc_*/rhoprof*.dat
 /bin/avbmc_graph_*/
 /bin/avbmc_radius_diag/
 /manuscript_cpc/*.pdf
-/manuscript_cpc/figures/
 /manuscript_cpc/*.aux
 /manuscript_cpc/*.log
 /manuscript_cpc/*.out
