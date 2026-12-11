@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [2.11.0] - 2026-12-11
 
 ### Hybrid Monte Carlo
 

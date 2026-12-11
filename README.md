@@ -1,6 +1,6 @@
 # GPU-Accelerated Monte Carlo for Patchy Particles/Simple fluid mixtures
 
-**Current release: 2.10.2**
+**Current release: 2.11.0**
 
 A high-performance GPU-accelerated Monte Carlo simulation code for patchy particle systems  with anisotropic interactionsi and simple fluid mixtures in NVT and NpT ensembles.
 
